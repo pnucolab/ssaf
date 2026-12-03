@@ -20,6 +20,33 @@ as written here.
 
 ---
 
+## First: is this machine already set up?
+
+Steps 1 and 2 are the installation, and on most runs it has already happened -- the user pastes the
+same prompt for every dataset, and only the first one installs anything. One command tells you which
+run this is:
+
+```bash
+cat ~/.ssaf-t/install.json
+```
+
+**If that file exists**, an install finished here. It records absolute paths -- `bootstrap`, `python`,
+`scripts`, `skill_md` -- so you need neither the clone nor a reinstall. Verify it and go:
+
+```bash
+python3 "<its "bootstrap" value>" --check
+```
+
+On `INSTALLED`, **skip steps 1 and 2 and go straight to step 3.** That is the whole of a repeat run's
+setup: two commands, a couple of seconds. Cloning again or reinstalling "to be safe" costs minutes
+and changes nothing.
+
+**If it does not exist**, or `--check` reports a problem, this is a first install or a broken one:
+start at step 1. (A different `--prefix` on the original install puts the record elsewhere; if the
+user mentions one, look there instead.)
+
+---
+
 ## 1. Get the skill
 
 ```bash
@@ -47,6 +74,8 @@ checkout, and so does every later run.
 
 ## 2. Install
 
+You are here because there was no `install.json`, or `--check` found a problem with it.
+
 ```bash
 python3 ssaf-t/bootstrap.py --dataset <the dataset path the user gave>
 ```
@@ -57,7 +86,10 @@ silently.
 
 It creates a Python 3.11 environment, clones SSAF-T with its CeLLMan submodule, installs both,
 registers the `run-ssaft` skill and CeLLMan's annotation skills and agents with your host, and
-verifies the result. It is safe to re-run: that is also how it updates.
+verifies the result. It is safe to re-run, and re-running is also how it updates -- but it is not
+free: it re-fetches the source and rebuilds SSAF-T's compiled extension every time, minutes of work
+on an install that was already fine. That is why the check above comes first. Run it again without `--check`
+only to install, to repair what `--check` reported, or because the user asked to update.
 
 If it exits non-zero it prints exactly one thing to fix -- a missing `uv`, no NVIDIA driver, a
 dataset path it cannot read. Tell the user that one thing in their language and stop. Do not try to
@@ -72,27 +104,31 @@ Useful flags, only when the situation calls for one:
 | `--ssaft-source DIR` | SSAF-T is already checked out locally and should be installed from there |
 | `--check` | verify an existing installation without changing anything |
 
-## 3. Load the skill's instructions -- by reading the file
+## 3. Load the skill's instructions
 
-`bootstrap.py` ends with a `READY` block. It names the installed skill file, as an absolute path:
+Either way you get the same instructions; which one applies depends on whether the skill was on disk
+before this session started.
+
+**If `run-ssaft` is among the skills you can invoke** -- the usual case once the machine is set up,
+and the case whenever step 2 said `INSTALLED` -- invoke it with the dataset path and nothing else:
 
 ```text
-  <home>/.claude/skills/run-ssaft/SKILL.md
+/run-ssaft Run SSAF-T on <the dataset path>
 ```
 
-**Read that file and follow it. Do it in this session, now.**
+**If it is not** -- the usual case right after a first install -- read the skill file instead and
+follow it. Step 2 printed its absolute path (`skill` on the `INSTALLED` line, or the `READY` block's
+first entry); it is `<home>/.claude/skills/run-ssaft/SKILL.md`.
 
-Do not look for `/run-ssaft` in your skill list and do not wait for it to appear. It will not appear:
-a host freezes its skill registry when the session starts, and the skill was installed after that.
-This is not a failure and it is not a reason to stop, send the user away, or ask them to restart --
-the slash command is only a shortcut, and reading the file gives you the same instructions it would.
+Do not wait for `/run-ssaft` to appear in a session that just installed it. It will not: a host
+freezes its skill registry when the session starts, so a skill written after that is on disk but not
+invocable here. It may even show up in a listing while still being unknown to the tool. This is not a
+failure and not a reason to stop, send the user away, or ask them to restart -- the slash command is
+only a shortcut, and the file is the same instructions.
 
-The file names other files under `references/`. They sit in that same directory; read each one when
-the file tells you to, by the same absolute path. Read, do not skim: it is the whole procedure, and
-improvising it from this guide's summary will get the run wrong.
-
-(`/run-ssaft Run SSAF-T on <the dataset path>` does work in any LATER session, and that is the
-shortcut to give the user for next time -- one line, at the end, not instead of running now.)
+Whichever way you got there: the file names other files under `references/`, in that same directory.
+Read each one when it tells you to. Read, do not skim -- it is the whole procedure, and improvising
+it from this guide's summary will get the run wrong.
 
 ## 4. Hand the run over
 

@@ -427,8 +427,16 @@ def main():
             if record.exists():
                 src = Path(json.loads(record.read_text())["source"])
             rep = verify(venv, src, gpu)
+            info = json.loads(record.read_text()) if record.exists() else {}
             if a.json:
-                print(json.dumps({"ok": True, "source": str(src), "report": rep}, indent=1))
+                print(json.dumps({"ok": True, "source": str(src), "report": rep,
+                                  "skill_md": info.get("skill_md", "")}, indent=1))
+            else:
+                # The same handle the full run prints. A caller that skipped the install still has
+                # to be able to reach the instructions, whichever way its session can load them.
+                print(f"\nINSTALLED  nothing to do; this install is healthy\n"
+                      f"  skill     : {info.get('skill_md', '(unknown -- re-run without --check)')}\n",
+                      flush=True)
             return
         env_info = preflight(gpu, a.dataset)
         src = get_source(prefix, a.ssaft_source, log)
