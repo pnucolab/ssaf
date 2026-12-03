@@ -1,0 +1,472 @@
+{
+ "_comment": "WHICH parameters the user is asked, and what the alternatives are. No default is written here: make_config.py reads it from platform_defaults.json and injects it as option 1, so an option set cannot drift from the value the pipeline will actually use. A parameter the project has standardised on gets no entry at all -- a question that does not exist cannot go stale, which is how 'epanechnikov' survived for weeks as a user-visible choice after the project had retired it.",
+ "_schema": {
+  "key": "dotted path into run.json; make_config.py reads this parameter's default from platform_defaults.json",
+  "header": "AskUserQuestion header, at most 12 characters",
+  "title": "the question itself, one line",
+  "round": "which AskUserQuestion call it belongs to; at most 4 questions per round",
+  "ask_when": "all keys must match the run: regime, platform, dimension, segment. A list value means membership.",
+  "doc": "a key in platform_defaults.json 'docs'; the link shown with option 1",
+  "unit": "appended to a numeric option's label",
+  "default_label": "how to render option 1 when the raw value is not a readable label (None, true, false, 2). A string, or a map from the JSON-encoded value to its label where the default differs by platform or dimension. Without it the label is the value, plus 'unit'.",
+  "default_why": "the one-line reason option 1 is the default",
+  "alternatives": "options 2..n. Each has 'why', and either 'value' (a literal) or 'factor' (a multiple of the default).",
+  "sets": "extra keys an option writes besides 'key', as {path: value}",
+  "runtime": "present when the options cannot be written here because they come from the dataset, the host or a lookup. Its text says where they come from; 'alternatives' is then absent or partial.",
+  "phase": "'setup' (the default) is asked before anything runs. 'after-annotation' cannot be: its options are the annotation's own labels, which do not exist until the annotation has finished."
+ },
+ "questions": [
+  {
+   "key": "dimension",
+   "header": "2D or 3D",
+   "title": "Map the section in 2D, or through the morphology z-stack in 3D?",
+   "round": 1,
+   "ask_when": {
+    "regime": "transcript"
+   },
+   "doc": "zstack",
+   "default_label": "2D",
+   "default_why": "one tissue mask and one map plane; the molecules' z is ignored",
+   "runtime": "Option 1 is the platform default (2D). The 3D option's description must say whether a z-stack was actually found, from inspect.json 'zstack' (a bool), 'files.zstack' (the path) and 'hints.planes'. For CosMx, say that the flat-file export ships no stack, so 3D needs a path to one.",
+   "alternatives": [
+    {
+     "value": 3,
+     "label": "3D",
+     "why": "anchors are sampled on every plane of the stack, and the vector field and the map are volumes"
+    }
+   ]
+  },
+  {
+   "key": "species_organ",
+   "header": "Tissue",
+   "title": "Which species and organ is this?",
+   "round": 1,
+   "doc": "annotate",
+   "runtime": "Ask `{python} {CeLLMan}/scripts/helper.py resolve-module --species S --tissue '<the words in the dataset path>'` -- it is the authority on what a wording resolves to, and it answers exact / candidates / none. Offer its candidates, formatted 'mouse/kidney', best first. `make_config.py --modules --species S` lists every module that exists, for when nothing resolves. If even the species is unclear, ask it alone (mouse / human) and take the organ from 'Other' next round. The tissue only has to be close: CeLLMan resolves free text again before annotation starts."
+  },
+  {
+   "key": "python",
+   "header": "Python env",
+   "title": "Which Python environment should the pipeline run in?",
+   "round": 1,
+   "doc": "installation",
+   "runtime": "Option 1 is the environment bootstrap.py built, read from <prefix>/install.json. Offer an existing interpreter only when `bootstrap.py --check --python PY` reports it complete."
+  },
+  {
+   "key": "gpu_device",
+   "header": "GPU",
+   "title": "Which GPU should the mapping and clustering use?",
+   "round": 1,
+   "doc": "downsample",
+   "runtime": "One option per CUDA device from bootstrap.py's report ('cuda:{i} - {name}, {total_gib} GB'), least-used first, with the current load from inspect.json 'gpus'. At most 3 devices plus a last option 'CPU only' (value null). CUDA device order can differ from nvidia-smi's, so use the report's numbering, not nvidia-smi's.",
+   "alternatives": [
+    {
+     "value": null,
+     "label": "CPU only",
+     "why": "no GPU is used; full datasets are impractically slow this way"
+    }
+   ]
+  },
+  {
+   "key": "run_dir",
+   "header": "Output",
+   "title": "Where should the run directory go?",
+   "round": 2,
+   "doc": "outputs",
+   "runtime": "Option 1 is '{cwd}/ssaft_runs/{dataset directory name}', option 2 '{dataset parent}/ssaft_{name}'. Both descriptions carry the space needed, measured: Xenium 2D 2.3 GB, Visium HD 43 GB (the zarr copy of the bins and the full-resolution H&E dominate), Xenium 3D about 60 GB (z-stack and tiles)."
+  },
+  {
+   "key": "condition",
+   "header": "Condition",
+   "title": "Normal tissue, or a disease sample?",
+   "round": 2,
+   "doc": "annotate",
+   "default_label": "Normal tissue",
+   "default_why": "no disease hint is given to the annotation",
+   "alternatives": [
+    {
+     "value": "disease",
+     "label": "Disease sample",
+     "why": "name the disease in Other, for example glioblastoma. A disease is a hint to the annotation, never a filter: it widens the candidate cell types, it does not restrict them",
+     "sets": {
+      "annotate.disease": "<the disease the user typed>"
+     }
+    }
+   ]
+  },
+  {
+   "key": "tile.enabled",
+   "header": "Tiling",
+   "title": "Tile the section before sampling anchors?",
+   "round": 2,
+   "ask_when": {
+    "platform": [
+     "xenium",
+     "merscope"
+    ]
+   },
+   "doc": "tile",
+   "default_label": {
+    "true": "Tile the section",
+    "false": "No tiling"
+   },
+   "default_why": "the platform default for this dimension",
+   "runtime": "Two options, and which one is the default follows this dimension's platform default -- not tiled in 2D, tiled in 3D, which is what both verified 3D runs did. Write them as 'No tiling' (tile.enabled false) and 'Tile, {tile_size} per side' ({tile_size_unit} from platform_defaults), and say that tiling trades a longer tile stage for a downsample that never holds the whole section in memory."
+  },
+  {
+   "key": "platform_input",
+   "header": "Input",
+   "title": "platform-specific, one question",
+   "round": 2,
+   "runtime": "Exactly one question, chosen by platform, and skipped when inspect.json already settled it. Visium HD -> load.fullres_image_file: one option per 'files.fullres_image_candidates', plus 'Space Ranger images only' (a lower-resolution tissue mask). CosMx -> load.px_um: 0.12028 for current instruments, 0.18 for earlier ones; then, when n_fov > 1, load.fovs: all FOVs (one run each) or the first three as a trial. MERSCOPE -> zstack.stain and image.channel: DAPI, or PolyT, which covers cytoplasm and usually gives a fuller tissue mask; options from 'hints.stains'. Any 3D run -> zstack.source and zstack.z_step: the stack that was found, with its plane spacing (Xenium reads it from the OME metadata, MERSCOPE is 1.5 um). CosMx has no default here -- the user gives the path and the spacing through Other."
+  },
+  {
+   "key": "downsample.n_samples",
+   "header": "Anchors",
+   "title": "How many anchors per block?",
+   "round": 3,
+   "ask_when": {
+    "regime": "transcript"
+   },
+   "doc": "downsample",
+   "unit": "per 10 um block",
+   "default_why": "the value the verified runs used (in 3D this is per plane)",
+   "alternatives": [
+    {
+     "factor": 2,
+     "why": "more anchors resolve rarer cell types, at the cost of a slower clustering and a longer annotation"
+    },
+    {
+     "factor": 0.5,
+     "why": "faster, and enough on a dense section"
+    }
+   ]
+  },
+  {
+   "key": "downsample.otsu_mult",
+   "header": "Mask",
+   "title": "How wide should the tissue mask be?",
+   "round": 3,
+   "ask_when": {
+    "regime": "transcript"
+   },
+   "doc": "downsample",
+   "default_label": {
+    "null": "Otsu as computed",
+    "0.6": "0.6 x Otsu, a wider mask"
+   },
+   "default_why": "Otsu's threshold on this image, unaltered",
+   "alternatives": [
+    {
+     "value": 0.6,
+     "why": "a wider mask that keeps sparse stroma. Lowering it is not free: it admits background, and the anchors it adds there dilute the real ones rather than adding detail"
+    },
+    {
+     "value": 1.0,
+     "why": "Otsu as computed, when the platform default lowers it"
+    }
+   ]
+  },
+  {
+   "key": "image.revert_image",
+   "header": "Stain",
+   "title": "Is the tissue bright or dark in the mask image?",
+   "round": 3,
+   "ask_when": {
+    "regime": "transcript"
+   },
+   "doc": "downsample",
+   "default_label": "Bright tissue on a dark background",
+   "default_why": "DAPI, polyT and morphology stains",
+   "alternatives": [
+    {
+     "value": true,
+     "label": "Dark tissue on a bright background",
+     "why": "H&E and other brightfield stains"
+    }
+   ]
+  },
+  {
+   "key": "downsample.n_samples_per_block",
+   "header": "Anchors",
+   "title": "How many anchors per block?",
+   "round": 3,
+   "ask_when": {
+    "regime": "count"
+   },
+   "doc": "downsample",
+   "unit": "per 10 um block",
+   "default_why": "the value the verified runs used",
+   "alternatives": [
+    {
+     "factor": 2,
+     "why": "more anchors resolve rarer cell types, at the cost of a slower clustering and a longer annotation"
+    },
+    {
+     "factor": 0.6,
+     "why": "faster"
+    }
+   ]
+  },
+  {
+   "key": "vf.bandwidth_um",
+   "header": "Bandwidth",
+   "title": "How wide should the density kernel be?",
+   "round": 3,
+   "ask_when": {
+    "regime": "count"
+   },
+   "doc": "kernels",
+   "unit": "um",
+   "default_why": "the bandwidth the verified run for this platform used",
+   "alternatives": [
+    {
+     "factor": 1.6,
+     "why": "a smoother field, for a sparse panel or a coarse bin size"
+    },
+    {
+     "factor": 0.6,
+     "why": "a sharper field, which holds small structures apart but needs the counts to support it"
+    }
+   ]
+  },
+  {
+   "key": "panel.hvg_n",
+   "header": "HVGs",
+   "title": "How many highly variable genes go into the panel?",
+   "round": 3,
+   "ask_when": {
+    "regime": "count"
+   },
+   "doc": "panel_vf",
+   "default_why": "5000 highly variable genes plus every knowledge-graph marker for this tissue, which is what the panel always adds on top",
+   "alternatives": [
+    {
+     "value": 3000,
+     "why": "a smaller field and a faster vector field"
+    },
+    {
+     "value": 8000,
+     "why": "more genes, for a tissue whose cell types the markers cover thinly"
+    }
+   ]
+  },
+  {
+   "key": "cluster.resolution",
+   "header": "Resolution",
+   "title": "Leiden resolution for the anchors?",
+   "round": 4,
+   "doc": "cluster",
+   "default_why": "the resolution every verified run used",
+   "alternatives": [
+    {
+     "value": 0.5,
+     "why": "fewer, larger clusters"
+    },
+    {
+     "value": 2.0,
+     "why": "more clusters. The annotation splits a mixed cluster by itself, so this mostly buys a longer annotation rather than more detail"
+    }
+   ]
+  },
+  {
+   "key": "cluster.n_neighbors",
+   "header": "Neighbors",
+   "title": "How many neighbours in the anchor graph?",
+   "round": 4,
+   "doc": "cluster",
+   "default_why": "the value every verified run used",
+   "alternatives": [
+    {
+     "value": 30,
+     "why": "a smoother graph. It can erase a rare population outright by merging it into its neighbour, so prefer the default unless the clustering is visibly fragmented"
+    }
+   ]
+  },
+  {
+   "key": "filter.norm_f",
+   "header": "Filter",
+   "title": "Where should the density cut sit?",
+   "round": 4,
+   "doc": "filter",
+   "default_why": "keep a voxel down to 0.3 of its own cell type's density peak",
+   "alternatives": [
+    {
+     "value": 0.5,
+     "why": "stricter; fewer voxels and cleaner edges"
+    },
+    {
+     "value": 0.15,
+     "why": "keeps more sparse tissue, at the cost of more spill between types"
+    }
+   ]
+  },
+  {
+   "key": "annotate.reference_h5ad",
+   "header": "Reference",
+   "title": "Annotate freely, or restrict the labels to a reference?",
+   "round": 5,
+   "doc": "annotate",
+   "default_label": "No reference",
+   "default_why": "labels come from the whole knowledge-graph module for this tissue",
+   "runtime": "The second option has no value to write here -- the user gives the path and the column through Other.",
+   "alternatives": [
+    {
+     "value": null,
+     "label": "Restrict to a reference",
+     "why": "give the annotated h5ad and its label column in Other, as 'path.h5ad : column'. The labels are then restricted to that answer key, and anything it cannot explain becomes Unknown",
+     "sets": {
+      "annotate.reference_column": "<the column the user named>"
+     }
+    }
+   ]
+  },
+  {
+   "key": "annotate.replicates",
+   "header": "Judges",
+   "title": "How many independent judgments should the annotation average?",
+   "round": 5,
+   "doc": "annotate",
+   "default_label": "Consensus",
+   "default_why": "three judges, adjudicated per cell type. This is what makes the annotation reproducible and what records where the judges disagreed. It costs about 3x the tokens of a single run and roughly the same wall-clock, since the judges run in parallel and the heavy compute runs once",
+   "alternatives": [
+    {
+     "value": 1,
+     "label": "Single judgement",
+     "why": "one judgment. Cheaper, and not reproducible: a borderline cell type becomes a coin flip with nothing recording that it was one"
+    }
+   ]
+  },
+  {
+   "key": "filter.show_unknown",
+   "header": "Unknown",
+   "title": "Keep the regions the annotation abstained on?",
+   "round": 5,
+   "doc": "filter",
+   "default_label": "Keep them on the map",
+   "default_why": "shows where the annotation declined to label, which is information about the section",
+   "alternatives": [
+    {
+     "value": false,
+     "label": "Remove them from the map",
+     "why": "a cleaner figure that hides where the evidence ran out"
+    }
+   ]
+  },
+  {
+   "key": "segment.nuclei_source",
+   "header": "Nuclei",
+   "title": "What should seed the cells -- and should cells be cut at all?",
+   "round": 5,
+   "doc": "segment",
+   "runtime": "The segmentation is a watershed SEEDED BY NUCLEI, so this question is where the nuclei come from. Read references/nuclei.md before rendering it. Option 1 follows what inspect.json found: 'vendor' where the platform ships nuclei (Xenium, Stereo-seq, CosMx), 'cellpose' where it does not (Visium HD, MERSCOPE). Offer at most four: option 1, running a segmenter (when that is not option 1), a polygon file, and mapping only. ALL THREE of cellpose / stardist / mesmer are supported on EVERY platform -- take whichever the user names through Other, including on a platform whose own nuclei are the default, and accept a nucleus diameter in micrometres or a model name the same way. Running one installs it into its own environment and takes minutes of downloading the first time; say that it is installing. Baysor is NOT an option and cannot be made one: it segments cells from transcripts and yields no nuclei, so it cannot seed this watershed. For 'file', ask for the polygon file (parquet / geojson / csv with a WKT 'geometry' column) through Other and say which pixel frame it must be in -- the H&E for Visium HD, the mosaic image for MERSCOPE.",
+   "default_label": {
+    "\"vendor\"": "Use the nuclei the platform ships",
+    "\"cellpose\"": "Run Cellpose on the morphology image"
+   },
+   "default_why": "",
+   "alternatives": [
+    {
+     "value": "cellpose",
+     "label": "Run a nucleus segmentation",
+     "why": "Cellpose is installed into the environment and run on the morphology image; its polygons then seed the watershed. Name StarDist or Mesmer in Other instead, or give an expected nucleus diameter in micrometres"
+    },
+    {
+     "value": "file",
+     "label": "I have a polygon file",
+     "why": "nuclei you segmented elsewhere (StarDist, ENACT, a vendor tool). Give the path in Other; it must be in the morphology image's pixel frame"
+    },
+    {
+     "value": "none",
+     "label": "Map only, no cells",
+     "why": "stop at the cell-type map. The map is the result on its own, and cells can be cut later from the same store without re-running anything before it"
+    }
+   ]
+  },
+  {
+   "key": "segment.seed_rule",
+   "header": "Seeds",
+   "title": "Which plane seeds a cell in the 3D watershed?",
+   "round": 5,
+   "ask_when": {
+    "dimension": 3,
+    "segment": true
+   },
+   "doc": "segment",
+   "default_why": "the cell type most of the nucleus's planes agree on",
+   "alternatives": [
+    {
+     "value": "midplane",
+     "why": "the nucleus's middle plane alone"
+    },
+    {
+     "value": "all",
+     "why": "every plane seeds independently, which can split one nucleus across types"
+    }
+   ]
+  },
+  {
+   "key": "segment.exclude_celltypes",
+   "header": "Whole bodies",
+   "title": "Any cell type that should be left whole instead of cut into cells?",
+   "round": 1,
+   "phase": "after-annotation",
+   "ask_when": {
+    "segment": true
+   },
+   "doc": "segment",
+   "default_label": "Cut every cell type",
+   "default_why": "every type is cut by the watershed, one nucleus to one cell",
+   "runtime": "The options are THIS run's labels, which is why the question waits for the annotation. Offer the types for which 'one nucleus = one cell' is false -- a syncytium or a multinucleated fibre, syncytiotrophoblast being the clear case -- taken from the label counts you have just shown the user. An excluded type is not flooded: each contiguous piece of it becomes one object exactly as the filtered map drew it, obs['segmented'] is False for those rows and obs['n_nuclei'] says how many nuclei fell in each body. Excluding one type cannot move a voxel of another, since each type floods only inside its own mask. Several types are accepted; the answer is a list.",
+   "alternatives": [
+    {
+     "value": [
+      "<cell type>"
+     ],
+     "label": "Leave a type whole",
+     "why": "cutting a multinucleated body midway between its nuclei invents cells that do not exist"
+    }
+   ]
+  },
+  {
+   "key": "segment.max_area_um2",
+   "header": "Size cap",
+   "round": 5,
+   "title": "Cap how large one cell may grow?",
+   "ask_when": {
+    "dimension": 2,
+    "segment": true
+   },
+   "doc": "segment",
+   "unit": "um2",
+   "default_why": "a generous bound -- about a 25 um cell -- that stops one cell flooding a territory where its neighbours have no nucleus. The voxels trimmed are the ones farthest  from the nucleus the cell was seeded on. This is a recommendation, not a reproduction: the project's own runs did not cap",
+   "alternatives": [
+    {
+     "value": null,
+     "label": "No cap",
+     "why": "what every verified run did. The watershed is still bounded by the cell-type map and by the neighbouring nuclei, so a cap only matters where a cell has room to run"
+    }
+   ]
+  },
+  {
+   "key": "segment.max_volume_um3",
+   "header": "Size cap",
+   "round": 5,
+   "title": "Cap how large one cell may grow?",
+   "ask_when": {
+    "dimension": 3,
+    "segment": true
+   },
+   "doc": "segment",
+   "unit": "um3",
+   "default_why": "a generous bound -- about a 25 um cell -- that stops one cell flooding a territory where its neighbours have no nucleus. The voxels trimmed are the ones farthest in 3D  from the nucleus the cell was seeded on. This is a recommendation, not a reproduction: the project's own runs did not cap",
+   "alternatives": [
+    {
+     "value": null,
+     "label": "No cap",
+     "why": "what every verified run did. The watershed is still bounded by the cell-type map and by the neighbouring nuclei, so a cap only matters where a cell has room to run"
+    }
+   ]
+  }
+ ]
+}

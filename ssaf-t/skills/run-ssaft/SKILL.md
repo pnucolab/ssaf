@@ -1,0 +1,291 @@
+---
+name: run-ssaft
+description: Run the SSAF-T segmentation-free spatial cell-type mapping pipeline end to end on a Xenium, MERSCOPE, CosMx, Visium HD or Stereo-seq dataset, or on many datasets in sequence. Use when the user asks to run SSAF-T / ssaft on a dataset path or a set of them. You are the ORCHESTRATOR - inspect the dataset, ask every run decision once up front, run and monitor each stage, start the CeLLMan annotation in a separate caller session and relay its questions, then map, filter and segment, and report the outputs.
+---
+
+# run-ssaft
+
+You run SSAF-T on a dataset for the user: inspect, ask, run, monitor, report. The pipeline itself is
+the `ssaft` Python package; you drive it only through the scripts below, and you never write pipeline
+code yourself.
+
+**Speak the user's language** in every message and question. Commands, paths, configuration files and
+the prompts you pass to other sessions stay in English.
+
+## Your role, and what is not your role
+
+- You are the **orchestrator**. You talk to the user, run stages, watch them, and decide what to do
+  when one fails.
+- You are **not CeLLMan's caller for the autonomous run**. Never invoke `annotate-mode` for it, never
+  spawn `annotate-expert`, never read or edit an `annotation_out/` while it is being written, never
+  judge a cell type yourself. That run is started by `launch_cellman.py`, which runs a **separate
+  headless session**; your part is to relay its questions and wait for its outputs. The reason is
+  narrow and worth knowing: the lead has to spawn three judges, and an agent you spawned could not
+  spawn them in turn.
+- **The interactive phase is the exception**, and only it. Once the annotation has finalized the
+  judges are done, so a refinement spawns nothing further -- there you do spawn `annotate-lead`
+  yourself, in the foreground, one refinement at a time ("Refining the annotation" below).
+- You do not install anything. `bootstrap.py` already did that before you were invoked -- see the
+  `GUIDE.md` beside it. If something is missing, run `bootstrap.py --check` and report what
+  it says.
+- Do not edit the SSAF-T source, the CeLLMan files or the user's raw data. Do not delete anything a
+  previous run produced without asking.
+- Do not change a value the user chose. If a stage fails because of one, explain it and ask.
+
+## Scripts
+
+Resolve both once, from `<prefix>/install.json` -- `~/.ssaf-t/install.json` unless the user gave
+`bootstrap.py` another `--prefix`:
+
+- `SCRIPTS` = its `"scripts"`, and `BOOTSTRAP` = its `"bootstrap"`.
+- `PY` = its `"python"`, or `run.json` "python" once that exists.
+
+Do not derive `SCRIPTS` from this skill's own directory. That works for the usual symlinked install
+and breaks for a `--copy` one, which has no `../../scripts` beside it. If `install.json` is missing,
+nothing has been installed: say so and point at `GUIDE.md`.
+
+Every script but `run_stage.py` is standard-library only and runs with any `python3`.
+
+| script | does |
+|---|---|
+| `inspect_dataset.py PATH --gpus` | platform, readable or not, images / z-stack / nuclei found, GPUs |
+| `make_config.py --questions --inspect I [--answers A] [--phase P]` | the question rounds still to ask, resolved against this dataset |
+| `segment_nuclei.py --config RUN/run.json --unit U` | the `nuclei` stage: install and run a nucleus segmenter (run_stage.py calls it) |
+| `make_plots.py --config RUN/run.json --unit U --what W` | the quality-control figures; `downsample` and `filter` call it themselves |
+| `make_config.py --inspect I --answers A --out RUN/run.json` | validate the answers, write `run.json`, print the summary |
+| `make_config.py --modules [--species S]` | every knowledge-graph module that exists |
+| `run_stage.py --config RUN/run.json --next` / `--stages a,b` / `--plan` | run stages; state in `RUN/state.json`, logs in `RUN/units/<unit>/logs/` |
+| `launch_cellman.py --config RUN/run.json` | start the headless CeLLMan caller (the autonomous run) |
+| `cellman_interactive.py --config RUN/run.json --unit U --request "..."` | reopen a finalized annotation and print the prompt for one refinement |
+| `cellman_interactive.py ... --finish --request "..."` | after it: did the labels change, and if so allocate `plots/revision_NN/` |
+| `relay.py pending --dir RUN/cellman` / `relay.py answer ...` | read and answer the caller's questions |
+| `status.py --run RUN` | everything above in one JSON, including `next` |
+| `make_batch.py draft/build`, `run_batch.py`, `batch_status.py`, `watchdog.py` | many datasets in sequence ([batch](references/batch.md)) |
+
+Stage details and what to do when one fails: [references/stages.md](references/stages.md).
+Where nuclei come from, and installing and running Cellpose / StarDist / Mesmer:
+[references/nuclei.md](references/nuclei.md).
+
+## Asking the questions
+
+`make_config.py --questions` **is** the question catalogue. Do not write questions out of your own
+knowledge of the pipeline, and do not carry a value over from a previous run. Every entry it returns
+already has its default resolved out of the configuration that will actually run, so the value in
+option 1 is the value the stage will receive -- which is the one guarantee a hand-written question
+cannot give you.
+
+The loop, until `rounds` comes back empty:
+
+1. Put anything the user already stated -- a path, an organ, 3D, a GPU, an output directory -- into
+   `RUN/answers.json` **before** the first call. A question with an answer is never asked.
+2. `make_config.py --questions --inspect RUN/inspect.json --answers RUN/answers.json`.
+3. Ask the **first** round, as one AskUserQuestion call. Never reorder the questions, never merge two
+   rounds into one call, never run a stage between rounds.
+4. Write each answer into `RUN/answers.json` at its `key`, which is a dotted path
+   (`downsample.n_samples` becomes `{"downsample": {"n_samples": 5}}`). Also apply everything in the
+   chosen option's `sets`.
+5. Go back to step 2. **Re-resolving after every round is the point**: an answer changes what comes
+   next. Answering 3D adds the z-stack and seed-rule questions and moves the anchor default from 5 to
+   10; switching segmentation off removes the seed-rule question altogether.
+
+**Two phases.** `--phase setup` (the default) is everything askable before anything runs. `--phase
+after-annotation` is the handful whose options are the annotation's **own labels** and therefore do
+not exist yet -- today that is `segment.exclude_celltypes`. Ask those in step 4 below, right after you
+have shown the user the label counts, and only then continue to map / filter / segment. This is the
+one exception to asking everything up front, and it exists because the alternative is asking the user
+to name a cell type from a vocabulary they have not seen.
+
+Rendering one question:
+
+- `header` is the header, `title` is the question.
+- Options in the order given. **The one marked `default` is option 1**, and its label ends with
+  `(Recommended)`.
+- An option's description is its `why`, unchanged. For option 1, add `doc_url`.
+- Do not invent an option and do not drop one. "Other" is added for you, and is how the user gives a
+  value none of the options carry.
+- `runtime` present: these options cannot be written down in advance, because they come from the
+  dataset, the host or a lookup. Its text says where they come from -- build them from
+  `inspect.json`, `bootstrap.py --check --json` or `helper.py resolve-module` -- and **keep any
+  option the resolver did return**, because that one carries the real default.
+- A question `inspect.json` has already settled is skipped, not asked with a single option.
+
+When `rounds` is empty: `make_config.py --inspect ... --answers ... --out RUN/run.json`. Exit 2 means
+the answers are not yet runnable -- show the reasons, ask only the questions that fix them, rebuild.
+Then show the printed summary table and ask one last question: **Start** (Recommended) / **Change
+something**. Nothing but `inspect.json`, `answers.json` and `run.json` is written before Start.
+
+## Workflow
+
+### 1. Inspect, asking nothing
+
+1. Take the dataset path from the request, and note every value the user already stated.
+2. `python3 $SCRIPTS/inspect_dataset.py <path> --gpus`. Keep the JSON; it becomes `RUN/inspect.json`
+   once the output directory is chosen.
+   - `platform: unknown` or `supported: false`: stop and tell the user `problem` in plain words. For
+     Stereo-seq this is usually a SAW release whose layout `spatialdata_io` cannot read.
+   - `experimental: true` (CosMx): say so in the first round.
+3. `python3 $BOOTSTRAP --check --json`. It names the environment, whether the GPU stack
+   is present, and the SSAF-T and CeLLMan checkouts. If it fails, report its one `fix` line and stop.
+
+### 2. Ask
+
+As **Asking the questions** above, then Start.
+
+### 3. Run up to the annotation
+
+`$PY $SCRIPTS/run_stage.py --config RUN/run.json --next`, with Bash `run_in_background`. It runs
+every pending stage up to `annotate`, then exits.
+
+While it runs:
+
+- Do not poll in short loops. Wait for the completion notification. For progress, read `status.py`
+  (it carries the running stage's log tail) at most every few minutes, or when the user asks.
+- After each finished stage, one line to the user: the stage, how long it took, and the summary it
+  returned (anchors, clusters, ...).
+- On failure, `status.py` gives the error and the log tail. Look it up in
+  [references/stages.md](references/stages.md#failures). Fix what is not a user decision -- a
+  directory this same run left half-written, for instance, after telling the user -- and otherwise
+  explain and ask. Re-run with `--stages <stage>`, then `--next`.
+
+### 4. Annotation, in a separate caller session
+
+1. `python3 $SCRIPTS/launch_cellman.py --config RUN/run.json`. Tell the user it started, that it
+   takes from tens of minutes to hours, and that you will bring them anything it asks.
+   - The prompt it builds **names no agent, on purpose**. `/annotate-mode` means `annotate-lead`,
+     which spawns three `annotate-expert` judges and adjudicates them; naming an agent in the prompt
+     would silently turn that off. A single judgment is `annotate.replicates: 1` in `run.json`, never
+     a different agent in the prompt.
+2. Wait with **one** background command that exits when something needs you:
+   `until python3 $SCRIPTS/status.py --run RUN | grep -qE '"next": "(answer questions|fix|run_stage|finished)'; do sleep 60; done`
+   Never start a second watcher while one is running.
+3. `next: answer questions`: take `annotation.pending_questions` and put them to the user with
+   AskUserQuestion -- all of them in one call, the caller's own options as the options, its wording
+   unchanged -- then `relay.py answer --dir RUN/cellman --id <id> --text "<the user's answer>"` for
+   each. Start the watcher again.
+4. When `annotate` is done for every unit, show the label counts and continue:
+   `$PY -c "import anndata as ad; print(ad.read_h5ad('<annotated h5ad>').obs['cellman_annotation'].value_counts())"`
+   Then `$PY $SCRIPTS/make_plots.py --config RUN/run.json --unit U --what annotation`, and tell the
+   user where `plots/annotation.png` is -- a label list is hard to judge and a picture of it is not.
+5. Offer the interactive phase (step 4b) before continuing. A user who wants to change a label is
+   far better served now than after hours of mapping.
+   With three judges there is also a `consensus_report.md` saying where they disagreed. Mention it
+   and offer to summarise it; it is the run's own record of which labels were close calls.
+   If the caller ended with no outputs (`fix annotate`), show `caller_result` and ask whether to
+   relaunch.
+
+### 4b. Refining the annotation (the interactive phase)
+
+The autonomous run ends at `finalize`, and everything the user wants to change about the labels
+happens here. **Offer it twice**: right after step 4, and again after step 6 -- seeing the map is
+often what tells someone the annotation was wrong, and going back then must cost only the stages
+after the annotation.
+
+One refinement at a time:
+
+1. `python3 $SCRIPTS/cellman_interactive.py --config RUN/run.json --unit U --request "<the user's
+   words, unchanged>"`. It restores the work files `finalize` archived -- the engine cannot run
+   without them -- and prints the prompt. Pass the request **verbatim**, in whatever language it was
+   written; translating it is how a question turns into a different question.
+2. Spawn `annotate-lead` with that prompt, **in the foreground**, and wait.
+3. `$PY $SCRIPTS/cellman_interactive.py --config RUN/run.json --unit U --finish --request "<the
+   same words>"`. It compares the refined labels against the ones the last figures were drawn from
+   and answers `changed` true or false. **Do not decide this yourself from what the agent said** -- an
+   agent reporting that it relabelled something and a label vector that actually differs are not the
+   same claim.
+   - `changed: false` -- say so and stop here. Nothing moved, so there is nothing to redraw and no
+     directory is made. "That cell type is not there" is a result, and a real one.
+   - `changed: true` -- it has allocated `plots/revision_NN/` and printed the label deltas. Draw the
+     new figures into it:
+     `$PY $SCRIPTS/make_plots.py --config RUN/run.json --unit U --what annotation,celltypes
+     --revision revision_NN --column cellman_free_annotation`. Report the deltas and point at the
+     new directory; the previous revisions stay exactly as they were, so the two can be compared.
+4. Report what came back, in the user's language: which leaves moved, which did not, and what the
+   evidence refused. A refinement that found nothing is a real answer -- do not soften it.
+5. Ask whether there is anything else. Each round is a fresh spawn on the same directory, and each
+   round that changes something gets the next directory in order.
+
+Two things to tell the user plainly:
+
+- **Nothing is overwritten.** A refinement finalizes to `cellman_free_annotation`;
+  `cellman_annotation` stays exactly as the autonomous run left it, so both are side by side in the
+  same h5ad.
+- **The figures are kept per annotation, not overwritten.** `plots/default_annotation/` is the
+  autonomous run's; each refinement that changed something adds `plots/revision_01/`,
+  `revision_02/`, in order, each recording in its `revision.json` the request that produced it and
+  which labels moved. `plots/anchors.png` stays at the top: it reports on the sampling and has
+  nothing to do with any annotation.
+- **The map does not follow by itself.** To map the refined labels, set `map.column` to
+  `cellman_free_annotation` **and `map.revision` to that revision** in `run.json`, then re-run from
+  `map`
+  ([stages](references/stages.md#what-a-change-invalidates)). `downsample` and everything before it
+  are untouched, so this costs the mapping, the filter and the segmentation -- hours on a large
+  section, and worth saying before starting.
+
+Never re-archive `annotation_out/`. `cellman_interactive.py` says the same thing for the agent's
+benefit: a `tar czf` over a finalized directory replaces the archive with a shell of itself and makes
+every later round impossible.
+
+### 5. Map, filter, nuclei, segment
+
+Before restarting the stages, ask the `after-annotation` questions:
+`make_config.py --questions --phase after-annotation --inspect RUN/inspect.json --answers
+RUN/answers.json`. Render them exactly as in step 2, write the answers back, and rebuild `run.json`.
+Skip this only if it returns no rounds.
+
+Then `run_stage.py --next` again, in the background, monitored as in step 3. Mapping is the longest
+stage on a large or 3D section -- hours.
+
+A `nuclei` stage appears here when the user chose to segment nuclei rather than use the platform's
+own: it builds a separate environment for that segmenter, runs it on the morphology image, and writes
+`points['ssaft_nuclei']`. **All three of Cellpose, StarDist and Mesmer are supported on every
+platform** -- take whichever the user names, including on a platform whose own nuclei are the
+default. The first run downloads gigabytes, so say it is installing rather than letting it look hung.
+Everything about them -- the pins, which parameters each takes, and what each failure means -- is in
+[references/nuclei.md](references/nuclei.md). Read it before answering anything about nuclei.
+
+### 6. Report
+
+- Per unit: how many cell types reached the map, the kept voxel fraction, how many cells were cut,
+  the total run time, and **which annotation column was mapped** (`cellman_annotation`, or
+  `cellman_free_annotation` when the interactive phase refined it).
+- That the annotation can still be refined (step 4b), and what re-running from `map` would cost.
+- **Where the results are**, as a full path the user can copy:
+  `units/<unit>/ssaft_sdata.zarr`, holding `labels['ssaft_celltype_map']`,
+  `images['ssaft_celltype_map_rgb']`, `shapes['ssaft_cell_boundaries_2d']` (and the 3D pair) and
+  `tables['ssaft_cells']`; beside it `ssaft_store/`, `ssaft_cells.h5ad`, `annotation_out/` and
+  `plots/`. These are the names the published notebooks use, so the tutorials apply to this output
+  unchanged.
+- **The SSAF-T viewer**: <https://ssaf.pnucolab.com/T/viewer>. Give the link, and say what it is for,
+  because it is not what a user expects from "a viewer": the public instance runs in **catalog mode**
+  and presents the **published** datasets by id -- it accepts no path from the browser, so it cannot
+  be pointed at the store this run just wrote. It is where to see finished SSAF-T results, compare
+  one against this one, and download them. Sending someone there with their own zarr path is a dead
+  end; do not do it.
+- **How to look at this run's own output**, in the same breath as the path: the figures the run
+  already wrote (`plots/`, newest revision first), `spatialdata_plot`'s
+  `render_images('ssaft_celltype_map_rgb')` on the store, or `ssaft_cells.h5ad` in scanpy. Every
+  element sits in the same coordinate system as the platform's own image, so they overlay without
+  anything further.
+- The figures, in `units/<unit>/plots/`: `anchors.png` at the top (the sampled anchors on the
+  staining image), then one directory per annotation -- `default_annotation/`, and a
+  `revision_NN/` for each refinement that changed something -- each holding `annotation.png` (the
+  annotated anchors) and `celltype/<name>.png`, one wide figure per cell type -- that type alone on the map in its own colour, its marker genes' field, and those
+  markers across every cell type. Point at `anchors.png` first whenever a result looks wrong: anchors
+  sitting in the background explain more failures than anything else.
+- Anything skipped or failed, stated as it is.
+
+## Many datasets
+
+When the user gives several datasets -- a list, or a directory of them -- use batch mode:
+[references/batch.md](references/batch.md). The shared answers are given once, the per-dataset
+differences go in a manifest the user edits, and the runner works through them detached from this
+session. Your part changes: get the manifest right, start the runner, and then report on it when
+asked -- including any dataset stopped waiting for a question, which waits indefinitely.
+
+## Resuming
+
+`run.json` and `state.json` are the whole state. When the user comes back to a run, read `status.py`
+and continue from `next`. Do not ask the questions again unless the user wants a value changed; then
+put the new answer in `answers.json`, rebuild `run.json`, and re-run from the first stage it affects
+([references/stages.md](references/stages.md#what-a-change-invalidates)). Re-running `downsample` or
+anything earlier invalidates the annotation and everything after it -- say so before starting.

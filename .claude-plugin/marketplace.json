@@ -1,0 +1,16 @@
+{
+  "name": "ssaf",
+  "description": "Agent skills that run the SSAF family of spatial-transcriptomics tools.",
+  "owner": {
+    "name": "PNU Computational Omics Lab",
+    "url": "https://github.com/pnucolab"
+  },
+  "plugins": [
+    {
+      "name": "ssaf-t",
+      "description": "Run the SSAF-T (Spatial Segmentation-free Agentic Framework for Transcriptomics)",
+      "source": "./ssaf-t",
+      "strict": false
+    }
+  ]
+}

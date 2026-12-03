@@ -1,0 +1,165 @@
+{
+  "_comment": "The single source of every parameter VALUE: the per-platform stage plan and the defaults for each platform and dimension. make_config.py merges the user's answers over these, and injects each default as option 1 of its question -- which is why questions.json never repeats a default and so cannot drift from one. 'verified' marks a block whose values a published run used.",
+
+  "ssaft_requires": ">=0.1.0",
+  "ssaft_git": "https://github.com/pnucolab/SSAF-T.git",
+  "cellman_server": "https://cellman.pnucolab.com",
+  "docs_base": "https://ssaf-t.readthedocs.io/en/latest/",
+
+  "_docs_comment": "Pages only, never '#anchor'. The docs put a stage's parameters under one '## Parameters' section and myst_heading_anchors stops at h3, so per-parameter anchors do not exist; the previous version of this skill linked 25 of them and every one was dead. Each key is a STAGE, and a question links to its stage's page.",
+  "docs": {
+    "load": "pipeline/load.html",
+    "zstack": "pipeline/zstack.html",
+    "tile": "pipeline/tile.html",
+    "panel_vf": "pipeline/panel_vf.html",
+    "downsample": "pipeline/downsample.html",
+    "cluster": "pipeline/cluster.html",
+    "annotate": "pipeline/annotate.html",
+    "map": "pipeline/map.html",
+    "filter": "pipeline/filter.html",
+    "segment": "pipeline/segment.html",
+    "kernels": "pipeline/kernels.html",
+    "outputs": "outputs.html",
+    "installation": "installation.html",
+    "troubleshooting": "troubleshooting.html",
+    "tutorials": "tutorials.html"
+  },
+
+  "common": {
+    "cluster": {"n_comps": 50, "n_neighbors": 15, "resolution": 1.0},
+    "_column_comment": "map.column names WHICH annotation is mapped. The autonomous run writes cellman_annotation; CeLLMan's interactive phase finalizes to cellman_free_annotation and leaves the first column untouched, so a refined annotation is mapped by changing this, not by overwriting anything. map.revision is its figure directory, plots/<revision>/, so that each annotation keeps its own set rather than overwriting the last one.",
+    "_map_comment": "'lda' only, and deliberately NOT a question. gnb and corr remain in ssaft, but lda is what every verified run used: it keeps rare cell types and scores a voxel against the anchors' own factors, where corr in particular tends to drop the rare ones. Offering a choice the project has settled is how a retired value survives in a question for weeks.",
+    "map": {"method": "lda", "column": "cellman_annotation",
+            "revision": "default_annotation"},
+    "filter": {"norm_f": 0.3, "min_p": 0.0, "show_unknown": true, "hsm_f": null},
+    "annotate": {
+      "host": "claude",
+      "replicates": 3,
+      "disease": null,
+      "reference_h5ad": null,
+      "reference_column": null,
+      "reference_scope": "strict",
+      "note": null
+    },
+    "_cap_comment": "A cap on how far one cell may flood: 500 um2 in 2D and 8000 um3 in 3D, about a 25 um cell either way. RECOMMENDED rather than reproduced -- the project's own runs did not cap, so the question offers no cap as the alternative and says which is which. The bound follows the dimension because a cell's size does.",
+    "_frame_comment": "TWO different things were both called nuclei_frame. nuclei_file_frame (image | um) is this skill's own: which element's transformation to copy onto a user-supplied polygon FILE. nuclei_frame (intrinsic | global | null) is ssaft's, passed through to segment_cells to force the frame the nuclei are read in; null lets it pick the one that lands on the map, and the heart run needed 'intrinsic'. Sharing one name made the second unreachable.",
+    "_segment_comment": "'nuclei_source' is the question; 'enabled' and 'nuclei' are derived from it by make_config.py. vendor = the nuclei the platform ships, cellpose / stardist / mesmer = run that nucleus segmenter on the morphology image (segment_nuclei.py), file = a polygon file the user has, none = stop at the map.",
+    "segment": {
+      "nuclei_source": "vendor",
+      "nuclei": "auto",
+      "nuclei_file": null,
+      "nuclei_file_frame": "image",
+      "nuclei_frame": null,
+      "max_area_um2": 500,
+      "max_volume_um3": 8000,
+      "seed_rule": "majority",
+      "exclude_celltypes": null,
+      "nuclei_model": null,
+      "nuclei_diameter_um": null
+    },
+    "ncores": 16
+  },
+
+  "_kernel_comment": "'gaussian' everywhere, and deliberately NOT a question. ssaft still supports the other kernels, but the project standardised on gaussian on 2026-10-19; the previous version kept epanechnikov as a user-visible alternative for weeks after that, because the value lived in this file and the option text lived in a prose catalogue. A value with no question cannot drift from one.",
+
+  "platforms": {
+    "xenium": {
+      "regime": "transcript",
+      "dimensions": [2, 3],
+      "default_dimension": 2,
+      "stages": {
+        "2": ["load", "tile", "downsample", "cluster", "annotate", "map", "filter", "segment"],
+        "3": ["load", "zstack", "tile", "downsample", "cluster", "annotate", "map", "filter", "segment"]
+      },
+      "optional_stages": ["tile", "segment"],
+      "load": {},
+      "zstack": {"source": "morphology.ome.tif", "z_step": null},
+      "_tile_comment": "The one verified Xenium 3D run (xenium_kidney) tiles, and it is the only reproducible run that takes the chunked downsample path; the 2D runs do not. MERSCOPE keeps enabled=false in both dimensions because its 3D run (merfish_liver) does not tile either.",
+      "tile": {"tile_size": 10000, "tile_size_unit": "Xenium morphology pixels (0.2125 um)",
+               "2": {"enabled": false}, "3": {"enabled": true, "verified": true}},
+      "image": {"key": "morphology_focus", "channel": null, "revert_image": false, "intensity": "luminance"},
+      "downsample": {
+        "2": {"n_samples": 5, "block_um": 10, "otsu_mult": null, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian"},
+        "3": {"n_samples": 10, "block_um": 10, "otsu_mult": 0.6, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian", "verified": true}
+      },
+      "segment": {"nuclei_source": "vendor", "nuclei": "nucleus_boundaries"}
+    },
+
+    "merscope": {
+      "regime": "transcript",
+      "dimensions": [2, 3],
+      "default_dimension": 2,
+      "stages": {
+        "2": ["load", "tile", "downsample", "cluster", "annotate", "map", "filter", "segment"],
+        "3": ["load", "zstack", "tile", "downsample", "cluster", "annotate", "map", "filter", "segment"]
+      },
+      "optional_stages": ["tile", "segment"],
+      "load": {"z_layers": 3, "z_plane_um": 1.5, "stains": ["DAPI"]},
+      "zstack": {"source": "images/mosaic_{stain}_z*.tif", "stain": "DAPI", "z_step": 1.5},
+      "tile": {"enabled": false, "tile_size": 20000, "tile_size_unit": "units of the 'global' coordinate system"},
+      "image": {"key": "auto", "channel": null, "revert_image": false, "intensity": "luminance"},
+      "downsample": {
+        "2": {"n_samples": 5, "block_um": 10, "otsu_mult": null, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian"},
+        "3": {"n_samples": 10, "block_um": 10, "otsu_mult": null, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian", "verified": true}
+      },
+      "segment": {"nuclei_source": "cellpose"}
+    },
+
+    "cosmx": {
+      "regime": "transcript",
+      "experimental": true,
+      "per_fov": true,
+      "dimensions": [2, 3],
+      "default_dimension": 2,
+      "stages": {
+        "2": ["load", "downsample", "cluster", "annotate", "map", "filter", "segment"],
+        "3": ["load", "zstack", "downsample", "cluster", "annotate", "map", "filter", "segment"]
+      },
+      "optional_stages": ["segment"],
+      "load": {"dataset_id": null, "fovs": "all", "px_um": 0.12028, "z_plane_um": null},
+      "zstack": {"source": null, "z_step": null},
+      "tile": {"enabled": false},
+      "image": {"key": "composite", "channel": null, "revert_image": false, "intensity": "max"},
+      "downsample": {
+        "2": {"n_samples": 5, "block_um": 10, "otsu_mult": null, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian"},
+        "3": {"n_samples": 10, "block_um": 10, "otsu_mult": null, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian"}
+      },
+      "segment": {"nuclei_source": "vendor", "nuclei": "cell_centroids"}
+    },
+
+    "visiumhd": {
+      "regime": "count",
+      "dimensions": [2],
+      "default_dimension": 2,
+      "stages": {
+        "2": ["load", "panel_vf", "downsample", "cluster", "annotate", "map", "filter", "segment"]
+      },
+      "optional_stages": ["segment"],
+      "load": {"bin_size": 2, "fullres_image_file": "auto"},
+      "panel": {"hvg_n": 5000, "hvg_bin_um": null},
+      "vf": {"bin_um": 2, "bandwidth_um": 2.5, "sampling_distance": 1.0, "kernel": "gaussian",
+             "_note": "bin_um follows load.bin_size (make_config.py)"},
+      "downsample": {
+        "2": {"n_samples_per_block": 5, "block_um": 10, "vf_norm_percentile": 25, "verified": true}
+      },
+      "segment": {"nuclei_source": "cellpose"}
+    },
+
+    "stereoseq": {
+      "regime": "count",
+      "dimensions": [2],
+      "default_dimension": 2,
+      "stages": {
+        "2": ["load", "panel_vf", "downsample", "cluster", "annotate", "map", "filter", "segment"]
+      },
+      "optional_stages": ["segment"],
+      "load": {"dataset_id": null},
+      "panel": {"hvg_n": 5000, "hvg_bin_um": 8.0},
+      "vf": {"bin_um": 0.5, "bandwidth_um": 8.0, "sampling_distance": 1.0, "kernel": "gaussian", "verified": true},
+      "downsample": {
+        "2": {"n_samples_per_block": 5, "block_um": 10, "vf_norm_percentile": 25, "verified": true}
+      },
+      "segment": {"nuclei_source": "vendor", "nuclei": "cells_polygons"}
+    }
+  }
+}

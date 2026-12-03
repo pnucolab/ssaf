@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""Build a run's configuration, and resolve the questions that produce it.
+
+Standard library only: run it with any python3.
+
+    make_config.py --questions --inspect inspect.json [--answers answers.json]
+                   [--phase setup|after-annotation]
+    make_config.py --inspect inspect.json --answers answers.json --out RUN_DIR/run.json
+    make_config.py --modules [--species mouse]
+
+--questions   the question rounds to put to the user, already resolved against this dataset: the
+              inapplicable ones dropped, the already-answered ones dropped, and OPTION 1 OF EVERY
+              QUESTION READ OUT OF THE CONFIGURATION THAT WOULD ACTUALLY RUN. questions.json holds
+              no defaults of its own for exactly this reason -- there is no second copy of a value
+              to fall out of step with platform_defaults.json.
+              --phase after-annotation returns the questions that CANNOT be asked up front, because
+              their options are the annotation's own labels.
+--out         merge the answers over the platform defaults, validate, and write run.json. Exit 2 on
+              invalid answers, with the reasons on stdout.
+--modules     the knowledge-graph modules the annotation can serve, for the tissue question.
+
+answers.json holds only what the user chose; anything absent keeps its platform default. Keys:
+
+  run_dir, python, dimension (2|3), species, organ, condition, gpu_device ("cuda:0" | null = CPU),
+  ncores, and per-section overrides, each a dict merged over the default section:
+  load, zstack, tile, image, panel, vf, downsample, cluster, annotate, map, filter, segment
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import re
+import sys
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+DEFAULTS = json.loads((HERE / "platform_defaults.json").read_text())
+QUESTIONS = json.loads((HERE / "questions.json").read_text())
+SECTIONS = ("load", "zstack", "tile", "image", "panel", "vf", "downsample", "cluster", "annotate",
+            "map", "filter", "segment")
+# Nucleus segmenters segment_nuclei.py can install and run. Baysor is deliberately absent: it
+# segments cells from transcripts and yields no nuclei, so it cannot seed this watershed.
+SEGMENTERS = ("cellpose", "stardist", "mesmer")
+NUCLEI_SOURCES = ("vendor", *SEGMENTERS, "file", "none")
+
+
+def merge(base: dict, over: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in (over or {}).items():
+        out[k] = merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def dig(cfg: dict, dotted: str):
+    """A dotted key as the question files write it ('downsample.n_samples'), or None when the run
+    carries no such value -- which is how a question that names no configuration key (the tissue, the
+    platform-specific input group) is recognised."""
+    node = cfg
+    for part in dotted.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return None, False
+        node = node[part]
+    return node, True
+
+
+# ------------------------------------------------------------------------------------------- build
+def build(inspect: dict, answers: dict) -> dict:
+    plat = inspect["platform"]
+    if plat not in DEFAULTS["platforms"]:
+        raise ValueError(f"unsupported platform {plat!r}")
+    P = DEFAULTS["platforms"][plat]
+    dim = int(answers.get("dimension", P["default_dimension"]))
+    run_dir = answers.get("run_dir")
+    cfg = {
+        "platform": plat,
+        "regime": P["regime"],
+        "dimension": dim,
+        "dataset_path": inspect["path"],
+        "run_dir": str(Path(run_dir).expanduser().resolve()) if run_dir else "",
+        "python": answers.get("python", ""),
+        "species": answers.get("species", ""),
+        "organ": answers.get("organ", ""),
+        "condition": answers.get("condition", "normal"),
+        "gpu_device": answers.get("gpu_device", "cuda:0"),
+        "ncores": int(answers.get("ncores", DEFAULTS["common"]["ncores"])),
+        "ssaft_requires": DEFAULTS["ssaft_requires"],
+        "cellman_server": DEFAULTS["cellman_server"],
+    }
+    for s in SECTIONS:
+        base = merge(DEFAULTS["common"].get(s, {}), P.get(s, {}))
+        # A section may write its defaults per dimension, under "2" / "3" keys alongside the ones
+        # that do not vary (downsample does for every platform; xenium's tile does, because its one
+        # verified 3D run is tiled and its 2D runs are not).
+        if any(k.isdigit() for k in base):
+            base = merge({k: v for k, v in base.items() if not k.isdigit()},
+                         base.get(str(dim)) or base.get(str(P["default_dimension"])) or {})
+        cfg[s] = merge(base, answers.get(s, {}))
+    if cfg["regime"] == "count" and "bin_size" in cfg["load"]:
+        cfg["vf"]["bin_um"] = float(cfg["load"]["bin_size"])      # the blur raster is the bin grid
+
+    # segment.nuclei_source is the question; these follow from it, so that the one answer settles
+    # whether cells are cut at all, what seeds them, and whether a nucleus segmentation has to run.
+    seg = cfg["segment"]
+    src = seg.get("nuclei_source", "vendor")
+    seg["enabled"] = src != "none"
+    if src in SEGMENTERS:
+        seg["nuclei"] = "ssaft_nuclei"                 # what segment_nuclei.py writes
+        seg.setdefault("nuclei_model", None)
+    elif src == "file":
+        seg["nuclei"] = "file"
+    elif src == "vendor":
+        seg["nuclei"] = P.get("segment", {}).get("nuclei", "auto")
+
+    stages = list(P["stages"].get(str(dim)) or P["stages"][str(P["default_dimension"])])
+    if "tile" in stages and not cfg["tile"].get("enabled"):
+        stages.remove("tile")
+    if "segment" in stages and not cfg["segment"].get("enabled", True):
+        stages.remove("segment")
+    if "segment" in stages and src in SEGMENTERS:
+        stages.insert(stages.index("segment"), "nuclei")   # its own stage: its own log, and re-runnable
+    cfg["stages"] = stages
+    return cfg
+
+
+def validate(cfg: dict, inspect: dict) -> list[str]:
+    errs = []
+    if not cfg["run_dir"]:
+        errs.append("run_dir: no output directory was chosen")
+    if not cfg["python"]:
+        errs.append("python: no interpreter was chosen; run bootstrap.py first")
+    if not cfg["species"] or not cfg["organ"]:
+        errs.append("species / organ: the annotation needs a tissue")
+    if cfg["dimension"] not in DEFAULTS["platforms"][cfg["platform"]]["dimensions"]:
+        errs.append(f"dimension: {cfg['platform']} cannot run in {cfg['dimension']}D")
+    if cfg["dimension"] == 3 and "zstack" in cfg["stages"] and not cfg["zstack"].get("source"):
+        errs.append("zstack.source: a 3D run needs the morphology z-stack")
+    seg = cfg["segment"]
+    if seg.get("nuclei_source") not in NUCLEI_SOURCES:
+        errs.append(f"segment.nuclei_source: {seg.get('nuclei_source')!r} is not one of "
+                    f"{', '.join(NUCLEI_SOURCES)}")
+    if seg.get("nuclei_file_frame") not in ("image", "um"):
+        errs.append(f"segment.nuclei_file_frame: {seg.get('nuclei_file_frame')!r} is not image or um "
+                    f"(which element's transformation a supplied polygon file is read in)")
+    if seg.get("nuclei_frame") not in (None, "intrinsic", "global"):
+        errs.append(f"segment.nuclei_frame: {seg.get('nuclei_frame')!r} is not intrinsic, global or "
+                    f"null (ssaft's own frame override; null lets it pick)")
+    ex = seg.get("exclude_celltypes")
+    if ex is not None and not (isinstance(ex, list) and all(isinstance(v, (str, int)) for v in ex)):
+        errs.append("segment.exclude_celltypes: a list of cell-type names or ids, or null")
+    if "segment" in cfg["stages"] and seg.get("nuclei") == "file" and not seg.get("nuclei_file"):
+        errs.append("segment.nuclei_file: this platform ships no nuclei, so segmentation needs a "
+                    "polygon file (or switch segmentation off)")
+    if seg.get("seed_rule") not in ("majority", "midplane", "all"):
+        errs.append(f"segment.seed_rule: {seg.get('seed_rule')!r} is not majority / midplane / all")
+    col = cfg["map"].get("column")
+    if col not in ("cellman_annotation", "cellman_free_annotation"):
+        errs.append(f"map.column: {col!r} is not cellman_annotation (the autonomous run) or "
+                    f"cellman_free_annotation (what CeLLMan's interactive phase writes)")
+    rev = cfg["map"].get("revision") or ""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", rev):
+        errs.append(f"map.revision: {rev!r} is not a plain directory name")
+    ref = cfg["annotate"]
+    if ref.get("reference_h5ad") and not ref.get("reference_column"):
+        errs.append("annotate.reference_column: a reference h5ad needs the column holding its labels")
+    if int(ref.get("replicates", 3)) == 2:
+        errs.append("annotate.replicates: 2 judges have no majority. Use 3 (the default) or 1.")
+    if cfg["dataset_path"] != inspect["path"]:
+        errs.append("dataset_path: the inspection and the answers describe different datasets")
+    return errs
+
+
+def summary(cfg: dict) -> str:
+    rows = [("platform", f"{cfg['platform']} ({cfg['regime']}, {cfg['dimension']}D)"),
+            ("dataset", cfg["dataset_path"]),
+            ("run directory", cfg["run_dir"]),
+            ("tissue", f"{cfg['species']}, {cfg['organ']}"
+                       + (f", {cfg['condition']}" if cfg["condition"] != "normal" else "")),
+            ("environment", cfg["python"]),
+            ("device", cfg["gpu_device"] or "CPU"),
+            ("stages", " -> ".join(cfg["stages"]))]
+    for s in ("zstack", "tile", "panel", "vf", "downsample", "cluster", "map", "filter", "annotate",
+              "segment"):
+        if s not in cfg or (s in ("tile", "segment", "zstack") and s not in cfg["stages"]):
+            continue
+        # 'verified' records which published run a default block came from. It is provenance, not a
+        # parameter, so it stays out of the table the user confirms.
+        vals = {k: v for k, v in cfg[s].items()
+                if not k.startswith("_") and not k.isdigit() and k != "verified"}
+        if vals:
+            rows.append((s, ", ".join(f"{k}={v}" for k, v in vals.items())))
+    w = max(len(k) for k, _ in rows)
+    return "\n".join(f"  {k.ljust(w)}  {v}" for k, v in rows)
+
+
+# --------------------------------------------------------------------------------------- questions
+def applies(q: dict, cfg: dict) -> bool:
+    for field, want in (q.get("ask_when") or {}).items():
+        if field == "segment":
+            got = ("segment" in cfg["stages"])
+        else:
+            got, _ = dig(cfg, field)
+        if isinstance(want, list):
+            if got not in want:
+                return False
+        elif got != want:
+            return False
+    return True
+
+
+def _scale(default, factor):
+    """An alternative written as a multiple of the default, which is how a question avoids repeating
+    a per-platform value. Integers stay integers, rounded half up rather than to even so that the
+    label a user sees does not depend on which way Python happens to break the tie."""
+    if default is None or isinstance(default, bool) or not isinstance(default, (int, float)):
+        return None
+    v = default * factor
+    return max(1, int(v + 0.5)) if isinstance(default, int) else round(v, 3)
+
+
+def resolve_questions(inspect: dict, answers: dict, phase: str = "setup") -> dict:
+    cfg = build(inspect, answers)
+    answered = set(answers) | {f"{s}.{k}" for s in SECTIONS for k in (answers.get(s) or {})}
+    base = DEFAULTS["docs_base"]
+    out: dict[int, list] = {}
+
+    for q in QUESTIONS["questions"]:
+        key = q["key"]
+        if q.get("phase", "setup") != phase:
+            continue
+        if key in answered or not applies(q, cfg):
+            continue
+        default, is_cfg_key = dig(cfg, key)
+        item = {"key": key, "header": q["header"], "title": q["title"],
+                "doc_url": base + DEFAULTS["docs"][q["doc"]] if q.get("doc") else None}
+        if q.get("runtime"):
+            item["runtime"] = q["runtime"]
+
+        unit = (" " + q["unit"]) if q.get("unit") else ""
+        options = []
+        # Option 1 exists only where the run actually carries a value for this key. The tissue, the
+        # environment, the output directory and the platform-specific input group name no settable
+        # default -- their options are built from the dataset and the host, per 'runtime'.
+        if is_cfg_key and default != "":
+            # 'default_label' may be a map from the stringified value to its label, because several
+            # of these defaults differ by platform or dimension (otsu_mult is None on Xenium 2D and
+            # 0.6 on 3D; segment is on for Xenium and off for Visium HD). A label that did not
+            # follow the value would read as a flat contradiction of it.
+            lab = q.get("default_label")
+            if isinstance(lab, dict):
+                lab = lab.get(json.dumps(default), None)
+            options.append({"value": default, "default": True, "why": q.get("default_why", ""),
+                            "label": lab or f"{default}{unit}"})
+        for alt in q.get("alternatives") or []:
+            value = _scale(default, alt["factor"]) if "factor" in alt else alt.get("value")
+            if "factor" in alt and value is None:
+                continue                       # no numeric default to scale
+            if options and value == options[0]["value"]:
+                continue                       # the platform default already is this alternative
+            o = {"value": value, "label": alt.get("label", f"{value}{unit}"), "why": alt["why"]}
+            if alt.get("sets"):
+                o["sets"] = alt["sets"]
+            options.append(o)
+        if options:
+            item["options"] = options
+        out.setdefault(int(q["round"]), []).append(item)
+
+    # At most 4 questions per AskUserQuestion call. Rounds are a grouping, not a promise: a round
+    # that came out short takes the overflow from the next one.
+    rounds, carry = [], []
+    for n in sorted(out):
+        pending = carry + out[n]
+        rounds.append({"round": len(rounds) + 1, "questions": pending[:4]})
+        carry = pending[4:]
+    while carry:
+        rounds.append({"round": len(rounds) + 1, "questions": carry[:4]})
+        carry = carry[4:]
+    return {"platform": cfg["platform"], "regime": cfg["regime"], "dimension": cfg["dimension"],
+            "phase": phase, "rounds": rounds}
+
+
+# ----------------------------------------------------------------------------------------- modules
+def modules(server: str, species: str | None) -> dict:
+    """The (species, organ) modules the knowledge graph serves, for the tissue question.
+
+    The endpoint takes no parameters -- it returns every wing whatever is asked of it -- so --species
+    filters here. This only lists what exists; turning a user's free text into a module is CeLLMan's
+    job, and the skill asks `helper.py resolve-module` for that rather than guessing from this list.
+    """
+    with urllib.request.urlopen(server.rstrip("/") + "/modules", timeout=30) as r:
+        payload = json.loads(r.read().decode())
+    wings = payload.get("wings", payload) if isinstance(payload, dict) else payload
+    if species:
+        want = {"mouse": "mouse", "mus musculus": "mouse", "mm": "mouse",
+                "human": "human", "homo sapiens": "human", "hs": "human"}.get(
+                    species.strip().lower(), species.strip().lower())
+        wings = [w for w in wings if str(w.get("species")) == want]
+    wings.sort(key=lambda w: (str(w.get("species")), str(w.get("organ"))))
+    return {"count": len(wings), "species": sorted({str(w.get("species")) for w in wings}),
+            "wings": [{k: w.get(k) for k in ("species", "organ", "n_terms", "last_updated")}
+                      for w in wings]}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--inspect", type=Path)
+    ap.add_argument("--answers", type=Path)
+    ap.add_argument("--out", type=Path)
+    ap.add_argument("--questions", action="store_true")
+    ap.add_argument("--phase", choices=["setup", "after-annotation"], default="setup",
+                    help="after-annotation returns the questions whose options are the annotation's "
+                         "own labels, which do not exist before it has run")
+    ap.add_argument("--modules", action="store_true")
+    ap.add_argument("--species")
+    a = ap.parse_args()
+
+    if a.modules:
+        print(json.dumps(modules(DEFAULTS["cellman_server"], a.species), indent=1))
+        return
+    if not a.inspect:
+        ap.error("--inspect is required")
+    inspect = json.loads(a.inspect.read_text())
+    answers = json.loads(a.answers.read_text()) if a.answers and a.answers.exists() else {}
+
+    if a.questions:
+        print(json.dumps(resolve_questions(inspect, answers, a.phase), indent=1))
+        return
+
+    cfg = build(inspect, answers)
+    errs = validate(cfg, inspect)
+    if errs:
+        print("The answers are not yet a runnable configuration:")
+        for e in errs:
+            print(f"  - {e}")
+        raise SystemExit(2)
+    if a.out:
+        a.out.parent.mkdir(parents=True, exist_ok=True)
+        a.out.write_text(json.dumps(cfg, indent=1))
+    print(summary(cfg))
+
+
+if __name__ == "__main__":
+    main()

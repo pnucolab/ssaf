@@ -1,0 +1,29 @@
+# Build and interpreter leftovers.
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.pytest_cache/
+
+# Written by bootstrap.py INTO ITS PREFIX (~/.ssaf-t by default), and by a developer who points
+# --prefix at the checkout instead. Never a source file.
+install.json
+bootstrap.log
+env/
+env-*/
+SSAF-T/
+
+# A repo-local install, which AGENTS.md says to make only as a deliberate test fixture. Ignored so
+# that making one cannot commit a tree of symlinks into somebody's home directory.
+.claude/
+.agents/
+.codex/
+
+# Run output, if anyone ever points --prefix or a run directory at the checkout.
+ssaft_runs/
+plots/
+
+# Editor and OS noise.
+.DS_Store
+*.swp
+.vscode/
+.idea/

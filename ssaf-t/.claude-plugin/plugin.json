@@ -1,0 +1,25 @@
+{
+  "name": "ssaf-t",
+  "description": "Run the SSAF-T (Spatial Segmentation-free Agentic Framework for Transcriptomics) as an orchestrated, monitored run: the skill asks every run decision up front, drives the stages, and starts CeLLMan annotation in its own session.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Yuhui Jeong"
+  },
+  "homepage": "https://github.com/pnucolab/SSAF-T",
+  "repository": "https://github.com/pnucolab/ssaf",
+  "license": "BSD-3-Clause",
+  "keywords": [
+    "spatial-transcriptomics",
+    "cell-type-annotation",
+    "segmentation-free",
+    "spatialdata",
+    "xenium",
+    "merscope",
+    "cosmx",
+    "visium-hd",
+    "stereo-seq"
+  ],
+  "skills": [
+    "./skills/run-ssaft"
+  ]
+}

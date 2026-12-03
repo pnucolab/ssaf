@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""Start the CeLLMan annotation of a run's units as a separate, headless caller session.
+
+Standard library only: run it with any python3.
+
+    launch_cellman.py --config RUN_DIR/run.json [--prefix DIR] [--host claude|codex]
+                      [--model M] [--dry-run]
+
+Why a separate session: the SSAF-T orchestrator must not be CeLLMan's caller, because a subagent
+cannot spawn further agents and the annotation is itself an ensemble of them. This starts a headless
+caller, whose only job is to spawn one annotation agent per dataset and wait.
+
+**The prompt names no agent, on purpose.** `/annotate-mode` means `annotate-lead`, which spawns three
+`annotate-expert` judges and adjudicates them per cell type. Naming an agent in the prompt overrides
+that and silently turns the ensemble off -- which is what the previous version of this script did, so
+every run it ever made was a single judgment. A single judgment is asked for with
+`annotate.replicates: 1` in run.json, and it is then stated in the prompt as `replicates : 1`.
+
+Writes RUN_DIR/cellman/:
+  prompt.md      the prompt the caller was given, for the record
+  caller.jsonl   the session's event stream (claude: stream-json; codex: --json)
+  caller.pid     while it runs
+  questions/ answers/   the relay (relay.py)
+
+and marks 'annotate' running for every unit in state.json. status.py reports completion: a unit is
+done once its annotation_out/ holds an *_annotated.h5ad and celltype_markers.yaml.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+AUTONOMY = """
+## Where CeLLMan is
+
+The helper is {helper}. Use that path, and give it to every agent you spawn. Do NOT search for it:
+the data directories hold millions of files and a `find` over them does not finish.
+
+## You are headless, and you hold your turn open
+
+**Spawn every agent with `run_in_background: false`.** Agents run in the background by default, and a
+background agent does not hold your turn open: the session would end with the agent still working,
+the runtime would kill it minutes later, and the dataset would fail with nothing written. Your turn
+must not end until the agent has returned its result. Do not spawn and report "the agent is running",
+do not poll a background task, and do not end your turn early. One turn: spawn in the foreground,
+wait, report what came back.
+
+## Asking, when you are genuinely blocked
+
+Nobody reads this session, but a relay reaches the person who started the run:
+
+    python3 {relay} ask  --dir {cdir} --id <short-id> --text "<the question>" [--options '["a","b"]']
+    python3 {relay} wait --dir {cdir} --id <short-id>
+
+`ask` blocks for up to nine minutes and prints the answer. Exit code 3 with `{{"waiting": true}}`
+means it has not come yet -- call `wait` again, as often as it takes. A person may take hours; keep
+waiting rather than deciding for them.
+
+Use it for a decision the evidence cannot settle, and above all for **which knowledge-graph module to
+annotate against** when the tissue is ambiguous. Guessing a module silently produces an annotation
+that looks finished and is wrong, and nobody finds out.
+
+Everything else is yours to decide. Where annotate-mode would otherwise consult the user -- what to do
+with the result after finalize, whether to explore something further -- take the best-supported option
+on the evidence, say in one line what you chose and why, and carry on. Finalize the annotation as it
+stands: no optional extra exploration rounds, no recovery passes, no relabelling beyond the method's
+own rules. STOP only if the input itself is unusable (a missing h5ad, no module for the tissue at
+all) and report that as FAILED.
+
+## When you finish
+
+End with one line per dataset:
+    DONE <input h5ad> -> <annotated h5ad>
+or, for one that stopped:
+    FAILED <input h5ad>: <reason>
+"""
+
+
+def unit_dirs(run_dir: Path) -> list[str]:
+    st = run_dir / "state.json"
+    units = json.loads(st.read_text()).get("unit_list") if st.exists() else None
+    return units or ["sample"]
+
+
+def find_helper(prefix: Path, override: Path | None) -> Path:
+    """CeLLMan's helper, from the installation record. It lives inside the SSAF-T checkout, as the
+    submodule bootstrap.py pinned, so there is exactly one of it."""
+    if override:
+        return override.resolve()
+    record = prefix / "install.json"
+    if not record.exists():
+        raise SystemExit(json.dumps({"ok": False, "error": f"no {record}; run bootstrap.py first, or "
+                                                           f"pass --helper"}))
+    helper = Path(json.loads(record.read_text())["source"]) / "CeLLMan" / "scripts" / "helper.py"
+    if not helper.exists():
+        raise SystemExit(json.dumps({"ok": False, "error": f"{helper} is missing; run bootstrap.py to "
+                                                           f"restore the CeLLMan submodule"}))
+    return helper
+
+
+def build_prompt(cfg: dict, run_dir: Path, host: str, helper: Path, units: list[str]) -> str:
+    ann = cfg["annotate"]
+    ref = ann.get("reference_h5ad")
+    skill = "annotate-reference-mode" if ref else "annotate-mode"
+    head = ("/" if host == "claude" else "$") + skill + " "
+    tissue = f"{cfg['species']}, {cfg['organ']}" + (f", {cfg['condition']}"
+                                                    if cfg.get("condition") not in (None, "normal") else "")
+    venv = str(Path(cfg["python"]).parent.parent)
+    note = [f"input anchors are an SSAF-T spatial vector field ({cfg['platform']}, "
+            f"{cfg['dimension']}D), normalised and log1p-transformed"]
+    if cfg.get("gpu_device"):
+        note.append(f"use GPU {cfg['gpu_device']}")
+    if ann.get("note"):
+        note.append(ann["note"])
+
+    def cls(u):
+        return run_dir / "units" / u / f"{cfg['species']}_{cfg['organ']}_cls.h5ad"
+
+    lines = []
+    if len(units) == 1:
+        u = units[0]
+        lines += [f"{head}Annotate the h5ad file below.", "",
+                  f"- input          : {cls(u)}",
+                  f"- tissue         : {tissue}",
+                  f"- virtual env    : {venv}",
+                  f"- cluster column : leiden",
+                  f"- out            : {run_dir / 'units' / u / 'annotation_out'}"]
+    else:
+        lines += [f"{head}Annotate the h5ad files below.",
+                  "Run each dataset as an INDEPENDENT agent IN PARALLEL -- one agent per dataset, each",
+                  "with its OWN out directory.",
+                  "Do NOT annotate, read any out directory, or run helper.py yourself -- only spawn the",
+                  "agents and wait for their results; each out directory belongs to its agent alone.",
+                  "Settle the knowledge-graph module for EVERY dataset first -- ask ONCE, through the",
+                  "relay, about all the tissues that need confirmation -- and only then start them all.",
+                  "", "Datasets:"]
+        for i, u in enumerate(units, 1):
+            lines += [f"  [{i}] input  : {cls(u)}",
+                      f"      tissue : {tissue}",
+                      f"      out    : {run_dir / 'units' / u / 'annotation_out'}"]
+        lines += ["", "Common:",
+                  f"- virtual env    : {venv}",
+                  "- cluster column : leiden"]
+
+    if ann.get("disease"):
+        lines.append(f"- disease        : {ann['disease']}")
+    if ref:
+        lines += [f"- reference h5ad   : {ref}",
+                  f"- reference column : {ann.get('reference_column')}",
+                  f"- reference scope  : {ann.get('reference_scope', 'strict')}"]
+    # Said only when it is not the default. The default IS the ensemble, and the way to keep it is to
+    # say nothing about agents at all.
+    if int(ann.get("replicates", 3)) != 3:
+        lines.append(f"- replicates     : {int(ann['replicates'])}")
+    lines.append(f"- note           : {'; '.join(note)}")
+    return "\n".join(lines) + "\n" + AUTONOMY.format(
+        helper=helper, relay=HERE / "relay.py", cdir=run_dir / "cellman")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", required=True, type=Path)
+    ap.add_argument("--prefix", type=Path, default=Path.home() / ".ssaf-t",
+                    help="where bootstrap.py installed (default: ~/.ssaf-t)")
+    ap.add_argument("--helper", type=Path, default=None, help="CeLLMan scripts/helper.py, if not the "
+                                                              "one the installation records")
+    ap.add_argument("--host", choices=["claude", "codex"], default=None)
+    ap.add_argument("--model", default=None)
+    ap.add_argument("--dry-run", action="store_true", help="print the prompt and the command, start nothing")
+    a = ap.parse_args()
+
+    cfg = json.loads(a.config.read_text())
+    run_dir = Path(cfg["run_dir"])
+    host = a.host or cfg["annotate"].get("host", "claude")
+    cdir = run_dir / "cellman"
+    (cdir / "questions").mkdir(parents=True, exist_ok=True)
+    (cdir / "answers").mkdir(parents=True, exist_ok=True)
+
+    units = unit_dirs(run_dir)
+    missing = [u for u in units
+               if not (run_dir / "units" / u / f"{cfg['species']}_{cfg['organ']}_cls.h5ad").exists()]
+    if missing:
+        raise SystemExit(json.dumps({"ok": False, "error": f"clustering output missing for {missing}"}))
+
+    pidf = cdir / "caller.pid"
+    if pidf.exists():
+        try:
+            os.kill(int(pidf.read_text()), 0)
+            raise SystemExit(json.dumps({"ok": False,
+                                         "error": f"a caller is already running (pid {pidf.read_text()})"}))
+        except (ProcessLookupError, ValueError):
+            pass
+
+    helper = find_helper(a.prefix.expanduser(), a.helper)
+    prompt = build_prompt(cfg, run_dir, host, helper, units)
+    if not a.dry_run:
+        (cdir / "prompt.md").write_text(prompt)
+
+    if host == "claude":
+        exe = shutil.which("claude")
+        # Agent spawns the lead; SendMessage is how the lead reaches its judges. Without SendMessage
+        # the lead cannot run its ensemble at all.
+        cmd = [exe or "claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
+               "--permission-mode", "acceptEdits",
+               "--allowedTools", "Bash,Read,Write,Edit,Glob,Grep,Agent,SendMessage,Skill,mcp__cellman-kg",
+               "--add-dir", str(run_dir)]
+        if a.model:
+            cmd += ["--model", a.model]
+    else:
+        exe = shutil.which("codex")
+        cmd = [exe or "codex", "exec", "-C", str(run_dir), "-s", "workspace-write", "--json",
+               "--skip-git-repo-check", prompt]
+        if a.model:
+            cmd[2:2] = ["-m", a.model]
+    if exe is None:
+        raise SystemExit(json.dumps({"ok": False, "error": f"the {host} CLI is not on PATH"}))
+
+    if a.dry_run:
+        print(json.dumps({"ok": True, "dry_run": True, "host": host, "units": units,
+                          "helper": str(helper), "replicates": cfg["annotate"].get("replicates", 3),
+                          "cmd": cmd[:2] + ["<prompt>"] + cmd[3:]}, indent=1))
+        print("\n" + prompt)
+        return
+
+    env = dict(os.environ)
+    # print mode ends the session 600 s after the turn ends if anything is still running in the
+    # background; an annotation runs for hours, so wait however long it takes
+    env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = "0"
+    out = open(cdir / "caller.jsonl", "ab")
+    proc = subprocess.Popen(cmd, cwd=run_dir, stdout=out, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL, start_new_session=True, env=env)
+    pidf.write_text(str(proc.pid))
+
+    now = datetime.now().isoformat(timespec="seconds")
+    state_p = run_dir / "state.json"
+    with open(run_dir / ".state.lock", "w") as lock:     # shared with run_stage.py and status.py
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        st = json.loads(state_p.read_text()) if state_p.exists() else {"units": {}}
+        for u in units:
+            st["units"].setdefault(u, {})["annotate"] = {
+                "status": "running", "started": now, "pid": proc.pid,
+                "log": str(cdir / "caller.jsonl"), "host": host}
+        state_p.write_text(json.dumps(st, indent=1))
+        fcntl.flock(lock, fcntl.LOCK_UN)
+
+    print(json.dumps({"ok": True, "pid": proc.pid, "host": host, "units": units,
+                      "replicates": cfg["annotate"].get("replicates", 3),
+                      "log": str(cdir / "caller.jsonl"), "relay": str(cdir)}, indent=1))
+
+
+if __name__ == "__main__":
+    main()
