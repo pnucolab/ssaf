@@ -207,7 +207,11 @@ def main():
         (cdir / "prompt.md").write_text(prompt)
 
     if host == "claude":
-        exe = shutil.which("claude")
+        # NOT just which("claude"): inside the Claude Code VS Code extension the binary belongs to
+        # the extension and is never put on PATH -- the session exports its path instead. Asking
+        # PATH alone fails to launch the annotation on a machine that is running Claude Code.
+        exe = os.environ.get("CLAUDE_CODE_EXECPATH")
+        exe = exe if exe and Path(exe).exists() else shutil.which("claude")
         # Agent spawns the lead; SendMessage is how the lead reaches its judges. Without SendMessage
         # the lead cannot run its ensemble at all.
         cmd = [exe or "claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
@@ -223,7 +227,8 @@ def main():
         if a.model:
             cmd[2:2] = ["-m", a.model]
     if exe is None:
-        raise SystemExit(json.dumps({"ok": False, "error": f"the {host} CLI is not on PATH"}))
+        raise SystemExit(json.dumps({"ok": False, "error": f"the {host} executable was not found "
+                                     f"(not on PATH, and no CLAUDE_CODE_EXECPATH)"}))
 
     if a.dry_run:
         print(json.dumps({"ok": True, "dry_run": True, "host": host, "units": units,

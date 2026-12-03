@@ -234,6 +234,10 @@ def wire(host: str, base: Path, src: Path, venv: Path, copy: bool, log: Path) ->
 
     _link(HERE / "skills" / SKILL, sk / SKILL, copy)
     out["skills"].append(SKILL)
+    # The absolute path to the instructions themselves. A session that just installed the skill
+    # CANNOT invoke it -- a host freezes its skill registry at startup, so /run-ssaft is unknown
+    # there however recently the file appeared -- but it can always READ this file and follow it.
+    out["skill_md"] = str((sk / SKILL / "SKILL.md").resolve())
     for name in CELLMAN_SKILLS:
         _link(cm / "skills" / name, sk / name, copy)
         out["skills"].append(name)
@@ -258,6 +262,36 @@ def wire(host: str, base: Path, src: Path, venv: Path, copy: bool, log: Path) ->
     return out
 
 
+def claude_cli() -> str | None:
+    """The Claude Code executable, or None. NOT just `shutil.which("claude")`: inside the VS Code
+    extension the binary is the extension's own and is never put on PATH -- the session exports its
+    path as CLAUDE_CODE_EXECPATH instead. Asking PATH alone answers "no Claude Code here" on a
+    machine that is running Claude Code at that moment."""
+    exe = os.environ.get("CLAUDE_CODE_EXECPATH")
+    if exe and Path(exe).exists():
+        return exe
+    return shutil.which("claude")
+
+
+def detect_host() -> tuple[str, str]:
+    """(host, what decided it). The host RUNNING this bootstrap announces itself in the environment,
+    and that beats a PATH sweep in both directions: `claude` is absent from PATH under the VS Code
+    extension, while CODEX_HOME is exported by a shell profile whether or not codex is the caller.
+    Guessing from PATH alone wired a Claude Code machine's skills into ~/.agents and ~/.codex."""
+    if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_ENTRYPOINT"):
+        return "claude", "this session is Claude Code (CLAUDECODE)"
+    if os.environ.get("CODEX_SANDBOX") or os.environ.get("CODEX_SANDBOX_NETWORK_DISABLED"):
+        return "codex", "this session is codex (CODEX_SANDBOX)"
+    if claude_cli():
+        return "claude", "the claude binary is installed"
+    if shutil.which("codex"):
+        return "codex", "the codex binary is installed"
+    home = Path.home()
+    if (home / ".codex").is_dir() and not (home / ".claude").is_dir():
+        return "codex", "~/.codex exists and ~/.claude does not"
+    return "claude", "nothing identified the host; defaulting to Claude Code"
+
+
 def register_mcp(host: str, cm: Path, venv: Path, log: Path) -> str:
     """The read-only KG lookup as native tools. Skipping it breaks nothing -- the skill falls back to
     `helper.py resolve-module` -- so a failure here is reported, not fatal."""
@@ -267,11 +301,12 @@ def register_mcp(host: str, cm: Path, venv: Path, log: Path) -> str:
         return "unavailable (no mcp/ in this CeLLMan)"
 
     if host == "claude":
-        if not shutil.which("claude"):
-            return "skipped (claude not on PATH)"
-        if run(["claude", "mcp", "get", "cellman-kg"]).returncode == 0:
+        cli = claude_cli()
+        if not cli:
+            return "skipped (the claude executable was not found)"
+        if run([cli, "mcp", "get", "cellman-kg"]).returncode == 0:
             return "already registered"
-        head = ["claude", "mcp", "add", "cellman-kg"]
+        head = [cli, "mcp", "add", "cellman-kg"]
         tail = ["--env", f"CELLMAN_PYTHON={py}", "--", "python3", str(server)]
         for extra in (["--scope", "user"], []):     # --scope is not in every Claude Code version
             if run([*head, *extra, *tail], log, check=False).returncode == 0:
@@ -326,11 +361,19 @@ READY
   agents      : {', '.join(wiring['agents'])}
   cellman-kg  : {wiring['mcp']}
 
-Next, invoke the skill -- nothing else:
+Next, in THIS session -- read the skill's instructions and follow them:
+
+  {wiring.get('skill_md', '(skill path unavailable)')}
+
+  Read that file now and do what it says. It is the whole procedure: it inspects the dataset, asks
+  the user every run decision, then runs the stages. Files it names under references/ sit in the
+  same directory -- read them when it tells you to. Do not improvise the run from this summary.
+
+Do not wait for {pre}{SKILL} to appear in this session. It will not: a host freezes its skill list
+at startup, and the skill was installed after this session began. The file above is the same
+instructions; {pre}{SKILL} is only the shortcut, and it works in the NEXT session:
 
   {pre}{SKILL} Run SSAF-T on {ds}
-
-If your session does not list {SKILL} yet, start a new one: a host reads its skills at startup.
 """, flush=True)
 
 
@@ -357,7 +400,8 @@ def main():
 
     host = a.host
     if host == "auto":
-        host = "claude" if shutil.which("claude") else ("codex" if shutil.which("codex") else "claude")
+        host, why = detect_host()
+        say(f"host: {host} -- {why}; pass --host to override")
     # Home-directory installs by default, for both hosts: ~/.claude/{skills,agents} for Claude Code,
     # ~/.agents/skills + ~/.codex/agents for codex and the other agents-compatible hosts. A
     # repository-local .claude/ or .agents/ only ties the skill to one directory, so project scope
@@ -397,6 +441,10 @@ def main():
         result = {"ok": True, "prefix": str(prefix), "venv": str(venv), "source": str(src),
                   "python": str(venv / "bin" / "python"), "scripts": str(HERE / "scripts"),
                   "bootstrap": str(Path(__file__).resolve()), "guide": str(HERE / "GUIDE.md"),
+                  "skill_md": wiring.get("skill_md", ""),
+                  # The host binary, so a later session can start a headless one without depending
+                  # on PATH -- the VS Code extension never puts `claude` there.
+                  "claude_cli": claude_cli() or "",
                   "gpu": gpu, "wiring": wiring, "report": rep}
         record.write_text(json.dumps(result, indent=1))
         if a.json:

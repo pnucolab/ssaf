@@ -72,23 +72,33 @@ Useful flags, only when the situation calls for one:
 | `--ssaft-source DIR` | SSAF-T is already checked out locally and should be installed from there |
 | `--check` | verify an existing installation without changing anything |
 
-## 3. Confirm the skill is there
+## 3. Load the skill's instructions -- by reading the file
 
-`bootstrap.py` ends with a `READY` block that names the skill and the dataset. If your host did not
-pick the skill up yet, it says what to do -- usually restarting the session. Follow that, then
-continue.
+`bootstrap.py` ends with a `READY` block. It names the installed skill file, as an absolute path:
+
+```text
+  <home>/.claude/skills/run-ssaft/SKILL.md
+```
+
+**Read that file and follow it. Do it in this session, now.**
+
+Do not look for `/run-ssaft` in your skill list and do not wait for it to appear. It will not appear:
+a host freezes its skill registry when the session starts, and the skill was installed after that.
+This is not a failure and it is not a reason to stop, send the user away, or ask them to restart --
+the slash command is only a shortcut, and reading the file gives you the same instructions it would.
+
+The file names other files under `references/`. They sit in that same directory; read each one when
+the file tells you to, by the same absolute path. Read, do not skim: it is the whole procedure, and
+improvising it from this guide's summary will get the run wrong.
+
+(`/run-ssaft Run SSAF-T on <the dataset path>` does work in any LATER session, and that is the
+shortcut to give the user for next time -- one line, at the end, not instead of running now.)
 
 ## 4. Hand the run over
 
-Invoke the `run-ssaft` skill with the dataset path, and nothing else:
-
-```text
-/run-ssaft Run SSAF-T on <the dataset path>
-```
-
-From here the skill is in charge. It inspects the dataset, asks the user every run decision in a few
-rounds before anything starts, then runs the stages, starts the CeLLMan annotation in its own
-session, and reports the outputs.
+From here those instructions are in charge. They inspect the dataset, ask the user every run decision
+in a few rounds before anything starts, then run the stages, start the CeLLMan annotation in its own
+session, and report the outputs.
 
 Your job for the rest of the run is to pass questions and answers through faithfully. Do not answer a
 question on the user's behalf, do not change a value they chose, and do not annotate anything

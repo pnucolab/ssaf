@@ -187,6 +187,21 @@ One refinement at a time:
    without them -- and prints the prompt. Pass the request **verbatim**, in whatever language it was
    written; translating it is how a question turns into a different question.
 2. Spawn `annotate-lead` with that prompt, **in the foreground**, and wait.
+   - **If `annotate-lead` is not among the agent types you can spawn**, you are in the session that
+     installed it: a host freezes its agent registry at startup, exactly as it does its skills, so
+     the agent is on disk but not yet loadable here. Do not give up on the refinement and do not
+     judge the cell types yourself. Run it as a fresh headless session instead, which loads the
+     agent at ITS startup -- `CLI` is `install.json`'s `"claude_cli"`, or `claude`:
+
+     ```bash
+     "$CLI" -p "Spawn the annotate-lead agent with exactly this prompt and report what it
+     concluded:\n\n<the prompt from step 1>" --permission-mode acceptEdits \
+       --allowedTools Bash,Read,Write,Edit,Glob,Grep,Agent,SendMessage,Skill,mcp__cellman-kg \
+       --add-dir RUN_DIR
+     ```
+
+     Then continue at step 3 as written. Step 3 is what decides whether anything changed, and it
+     reads the labels, not the report -- so the refinement is judged the same either way.
 3. `$PY $SCRIPTS/cellman_interactive.py --config RUN/run.json --unit U --finish --request "<the
    same words>"`. It compares the refined labels against the ones the last figures were drawn from
    and answers `changed` true or false. **Do not decide this yourself from what the agent said** -- an
