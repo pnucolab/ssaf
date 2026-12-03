@@ -107,32 +107,74 @@ def image_key(cfg, sdata):
     return cand[0] if cand else None
 
 
+def to_plane(el, intensity: str):
+    """A single 2D float plane from an image element, multiscale or not, however many channels or z
+    planes. A z-stack is reduced to its maximum over z, which is what a tissue mask reads from.
+    (The same helper is in segment_nuclei.py: a tool directory has to stand alone, so within it a
+    short helper is copied rather than shared through a module neither script would own.)"""
+    import numpy as np
+    if hasattr(el, "children") or not hasattr(el, "shape"):          # multiscale DataTree
+        node = el["scale0"] if "scale0" in el else el[list(el.keys())[0]]
+        names = list(node.data_vars) if hasattr(node, "data_vars") else list(node.keys())
+        el = node["image"] if "image" in names else node[names[0]]
+    arr = np.asarray(el.data if hasattr(el, "data") else el)
+    while arr.ndim > 3:
+        arr = arr[0]
+    if arr.ndim == 3:
+        arr = arr.max(axis=0) if intensity == "max" else arr.mean(axis=0)
+    return np.asarray(arr, dtype="float32")
+
+
 def annotated_h5ad(udir: Path):
     hits = sorted((udir / "annotation_out").glob("*_annotated.h5ad"))
     return hits[0] if hits else None
 
 
 # --------------------------------------------------------------------------------------- plots
-def fig_anchors(cfg, an, sdata, out: Path):
-    """The staining image with the sampled anchors on it. plot_image then plot_downsampled_vector in
-    the same axes is the documented idiom: both draw in micrometre coordinates with the same inverted
-    y extent, so they overlay."""
+def fig_anchors(cfg, an, sdata, udir: Path, out: Path):
+    """The staining image with the sampled anchors on it.
+
+    Drawn here rather than with plot_image + plot_downsampled_vector. Those are documented to overlay,
+    and they do not on a Xenium store: spatialdata_io gives the morphology image an IDENTITY
+    transform, so it sits in PIXELS while the anchors are in micrometres, and every anchor piles into
+    the top-left corner of the image -- 420k of them inside the first 1500 px of a 7059 px section,
+    which looks exactly like a mask that went wrong. The anchors are converted into the image's own
+    frame with ssaft's own converter instead.
+
+    The count comes from anchors.h5ad. ``dataset.downsampled_vectors`` is a 3-tuple, so len() of it
+    reports 3 anchors however many were sampled.
+    """
     import matplotlib
     matplotlib.use("Agg")
+    import anndata as ad
     import matplotlib.pyplot as plt
+    import numpy as np
     key = image_key(cfg, sdata)
-    if key is None:
-        log("no image element: skipping anchors.png")
+    h5 = udir / "anchors.h5ad"
+    if key is None or not h5.exists():
+        log(f"no {'image element' if key is None else 'anchors.h5ad'}: skipping anchors.png")
         return None
-    fig, ax = plt.subplots(figsize=(11, 9), dpi=200)
-    an.dataset.plot_image(sdata, image_key=key, cmap="gray")
-    an.dataset.plot_downsampled_vector(c="red", s=0.3, alpha=0.45)
-    n = len(an.dataset.downsampled_vectors)
-    ax.set_title(f"{n:,} anchors on {key}", fontsize=11, loc="left")
+    adata = ad.read_h5ad(h5, backed="r")
+    xy = np.asarray(adata.obsm["spatial"])[:, :2]
+    plane = to_plane(sdata.images[key], cfg["image"].get("intensity", "luminance"))
+    # frame units per micrometre, from the element the anchors were sampled against
+    try:
+        sx, sy = an.dataset.extract_spatialdata_scale(sdata)
+    except Exception:                                             # noqa: BLE001
+        sx = sy = 1.0
+        log("could not read the frame scale: drawing the anchors unscaled")
+
+    fig, ax = plt.subplots(figsize=(11, 9.4), dpi=200)
+    ax.imshow(plane, cmap="gray", interpolation="nearest",
+              vmax=np.percentile(plane, 99.5) if plane.size else None)
+    ax.scatter(xy[:, 0] * float(sx), xy[:, 1] * float(sy), s=0.25, c="red", alpha=0.35,
+               linewidths=0, rasterized=True)
+    ax.set_title(f"{adata.n_obs:,} anchors on {key}", fontsize=11, loc="left")
+    ax.set_xlabel(f"{key} pixels   ({float(sx):.4g} px per um)", fontsize=8)
     p = out / "anchors.png"
     fig.savefig(p, bbox_inches="tight")
     plt.close(fig)
-    log(f"-> {p}  ({n:,} anchors)")
+    log(f"-> {p}  ({adata.n_obs:,} anchors)")
     return p
 
 
@@ -236,13 +278,18 @@ def fig_celltypes(cfg, an, sdata, udir: Path, out: Path, column: str, only=None)
         fig, axes = plt.subplots(1, 3, figsize=(21, 6.2), dpi=180)
         colour = colors[i] if colors is not None and i < len(colors) else "#d62728"
 
-        # 1. this cell type alone, in its own colour
+        # 1. this cell type alone, in its own colour.
+        # colors= is a colour PER CELL TYPE, indexed by the type's id -- not a list matching
+        # centroid_indices. Passing the one colour gives IndexError on colors[i] for every type but
+        # the first. Left unset it uses the store's own palette, which is this type's own colour
+        # anyway, so there is nothing to pass.
         plt.sca(axes[0])
         try:
-            an.dataset.plot_celltypes_map(centroid_indices=[i], colors=[colour],
-                                          background="white", save_to_spatialdata=False)
+            an.dataset.plot_celltypes_map(centroid_indices=[i], background="white",
+                                          save_to_spatialdata=False)
         except Exception as e:                                   # noqa: BLE001
-            axes[0].text(0.5, 0.5, f"map unavailable\n{type(e).__name__}", ha="center")
+            axes[0].text(0.5, 0.5, f"map unavailable\n{type(e).__name__}: {e}"[:200],
+                         ha="center", va="center", wrap=True)
         axes[0].set_title(f"{name}", fontsize=12, loc="left", color=colour)
 
         # 2. the marker genes' field
@@ -252,24 +299,44 @@ def fig_celltypes(cfg, an, sdata, udir: Path, out: Path, column: str, only=None)
         else:
             axes[1].imshow(grid, cmap="magma", origin="upper",
                            vmax=np.percentile(grid[grid > 0], 99) if (grid > 0).any() else None)
-        axes[1].set_title(f"marker field -- {len(genes)} markers", fontsize=12, loc="left")
+        axes[1].set_title(f"marker field -- {len(genes)} marker{'' if len(genes) == 1 else 's'}",
+                          fontsize=12, loc="left")
         axes[1].set_xlabel(caption, fontsize=8)
 
-        # 3. those markers across every cell type
-        plt.sca(axes[2])
+        # 3. those markers across every cell type, drawn here rather than with sc.pl.matrixplot:
+        # matrixplot builds its OWN figure, so with show=False it never lands in this panel -- the
+        # third panel simply came out missing. Mean per (marker, cell type), z-scored along each
+        # marker so a row says where that marker is high, not how abundant it is.
         present = [g for g in genes if adata is not None and g in adata.var_names]
         if adata is None or not present:
             axes[2].text(0.5, 0.5, "no annotated anchors carry these markers",
                          ha="center", va="center")
         else:
-            axes[2].remove()                   # matrixplot draws its own axes grid
-            sc.pl.matrixplot(adata, present, groupby=col, standard_scale="var",
-                             cmap="viridis", show=False, swap_axes=True,
-                             title=f"{name}: markers across cell types")
+            import scipy.sparse as _sp
+            lab = adata.obs[col].astype(str).to_numpy()
+            types = sorted(set(lab))
+            sub = adata[:, present].X
+            sub = sub.toarray() if _sp.issparse(sub) else np.asarray(sub)
+            M = np.vstack([sub[lab == t].mean(axis=0) for t in types]).T     # markers x types
+            Z = (M - M.mean(axis=1, keepdims=True)) / (M.std(axis=1, keepdims=True) + 1e-9)
+            im = axes[2].imshow(Z, cmap="viridis", aspect="auto")
+            axes[2].set_xticks(range(len(types)))
+            axes[2].set_xticklabels(types, rotation=45, ha="right", fontsize=7)
+            axes[2].set_yticks(range(len(present)))
+            axes[2].set_yticklabels(present, fontsize=7)
+            for k, t in enumerate(types):                      # mark this cell type's own column
+                if t == str(name):
+                    axes[2].add_patch(plt.Rectangle((k - .5, -.5), 1, len(present),
+                                                    fill=False, ec=colour, lw=2.5))
+            fig.colorbar(im, ax=axes[2], fraction=0.035, pad=0.02).set_label(
+                "z across cell types", fontsize=7)
+        axes[2].set_title("markers across every cell type", fontsize=12, loc="left")
         for ax in fig.axes:
             ax.tick_params(labelsize=8)
-        fig.suptitle(" | ".join(genes[:14]) + (" ..." if len(genes) > 14 else ""),
-                     fontsize=9, x=0.01, ha="left")
+        # Centred, not pinned to x=0.01: on a 21-inch-wide figure a left-pinned suptitle lands in
+        # the far corner, visually detached from the panels it describes.
+        fig.suptitle(f"{name} -- " + " | ".join(genes[:14]) + (" ..." if len(genes) > 14 else ""),
+                     fontsize=10)
         fig.tight_layout(rect=(0, 0, 1, 0.95))
         p = out / "celltype" / f"{slug(name)}.png"
         fig.savefig(p, bbox_inches="tight")
@@ -303,7 +370,7 @@ def main():
     made = {}
     if "anchors" in want:
         # Not an annotation product: it stays at the top of plots/, one copy for the whole run.
-        made["anchors"] = str(fig_anchors(cfg, an, sdata, top) or "")
+        made["anchors"] = str(fig_anchors(cfg, an, sdata, udir, top) or "")
     if "annotation" in want:
         made["annotation"] = str(fig_annotation(udir, rev, column) or "")
     if "celltypes" in want:

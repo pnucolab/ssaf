@@ -229,7 +229,10 @@ def resolve_questions(inspect: dict, answers: dict, phase: str = "setup") -> dic
         key = q["key"]
         if q.get("phase", "setup") != phase:
             continue
-        if key in answered or not applies(q, cfg):
+        # A question is answered by its own key, or by every key in 'answered_by' where its answer is
+        # written under different names than the question is keyed by.
+        by = q.get("answered_by")
+        if (all(k in answered for k in by) if by else key in answered) or not applies(q, cfg):
             continue
         default, is_cfg_key = dig(cfg, key)
         item = {"key": key, "header": q["header"], "title": q["title"],

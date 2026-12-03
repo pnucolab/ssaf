@@ -74,9 +74,9 @@
       "optional_stages": ["tile", "segment"],
       "load": {},
       "zstack": {"source": "morphology.ome.tif", "z_step": null},
-      "_tile_comment": "The one verified Xenium 3D run (xenium_kidney) tiles, and it is the only reproducible run that takes the chunked downsample path; the 2D runs do not. MERSCOPE keeps enabled=false in both dimensions because its 3D run (merfish_liver) does not tile either.",
-      "tile": {"tile_size": 10000, "tile_size_unit": "Xenium morphology pixels (0.2125 um)",
-               "2": {"enabled": false}, "3": {"enabled": true, "verified": true}},
+      "_tile_comment": "OFF in both dimensions, although the one verified Xenium 3D run (xenium_kidney) tiles. The chunked 3D path does not currently run in ssaft 0.1.0: downsample_vector reads each tile with selection=('images',) and then evaluates flat_z=_transcripts_z_mid(s, ...) on that images-only object, which raises whether or not element_name is given. That notebook's own call fails identically today, so tiling 3D is not something a user can be defaulted into. Untiled 3D works -- measured on a 7059 px Xenium crop, 420k anchors. Restore 3: {enabled: true} once ssaft defers flat_z to the planes that need it.",
+      "tile": {"enabled": false, "tile_size": 10000,
+               "tile_size_unit": "Xenium morphology pixels (0.2125 um)"},
       "image": {"key": "morphology_focus", "channel": null, "revert_image": false, "intensity": "luminance"},
       "downsample": {
         "2": {"n_samples": 5, "block_um": 10, "otsu_mult": null, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian"},

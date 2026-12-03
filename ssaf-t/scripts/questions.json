@@ -13,7 +13,8 @@
   "alternatives": "options 2..n. Each has 'why', and either 'value' (a literal) or 'factor' (a multiple of the default).",
   "sets": "extra keys an option writes besides 'key', as {path: value}",
   "runtime": "present when the options cannot be written here because they come from the dataset, the host or a lookup. Its text says where they come from; 'alternatives' is then absent or partial.",
-  "phase": "'setup' (the default) is asked before anything runs. 'after-annotation' cannot be: its options are the annotation's own labels, which do not exist until the annotation has finished."
+  "phase": "'setup' (the default) is asked before anything runs. 'after-annotation' cannot be: its options are the annotation's own labels, which do not exist until the annotation has finished.",
+  "answered_by": "the answer keys that satisfy this question, when they are not its own 'key'. The tissue question is keyed species_organ but its answer is written as species + organ, so without this it is asked again after it has been answered."
  },
  "questions": [
   {
@@ -42,7 +43,11 @@
    "title": "Which species and organ is this?",
    "round": 1,
    "doc": "annotate",
-   "runtime": "Ask `{python} {CeLLMan}/scripts/helper.py resolve-module --species S --tissue '<the words in the dataset path>'` -- it is the authority on what a wording resolves to, and it answers exact / candidates / none. Offer its candidates, formatted 'mouse/kidney', best first. `make_config.py --modules --species S` lists every module that exists, for when nothing resolves. If even the species is unclear, ask it alone (mouse / human) and take the organ from 'Other' next round. The tissue only has to be close: CeLLMan resolves free text again before annotation starts."
+   "runtime": "Ask `{python} {CeLLMan}/scripts/helper.py resolve-module --species S --tissue '<the words in the dataset path>'` -- it is the authority on what a wording resolves to, and it answers exact / candidates / none. Offer its candidates, formatted 'mouse/kidney', best first. `make_config.py --modules --species S` lists every module that exists, for when nothing resolves. If even the species is unclear, ask it alone (mouse / human) and take the organ from 'Other' next round. The tissue only has to be close: CeLLMan resolves free text again before annotation starts.",
+   "answered_by": [
+    "species",
+    "organ"
+   ]
   },
   {
    "key": "python",

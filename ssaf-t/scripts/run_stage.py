@@ -622,13 +622,17 @@ def load_cosmx(run):
     return {"units": units, "written": done, "px_um": px_um}
 
 
+# The key the morphology z-stack is stored under. It is named here and nowhere else, because three
+# stages have to agree on it: zstack writes it, tile slices it, and downsample reads it.
+ZSTACK_KEY = "ssaft_zstack"
+
+
 def zstack_element(run, sdata):
-    """The z-stack as a lazy 3D image element over the source file(s): nothing is copied, the planes
-    are read from the original ome.tif / per-plane tifs when downsampling needs them."""
+    """Build the z-stack element over the source file(s), placed by the 2D image's transformations."""
     import ssaft
     cfg = run.cfg
     src = cfg["zstack"]["source"]
-    source = sorted(glob.glob(src)) if "*" in str(src) else src
+    source = sorted(glob.glob(str(src))) if "*" in str(src) else src
     kw = {}
     if cfg["zstack"].get("z_step"):
         kw["z_step"] = float(cfg["zstack"]["z_step"])
@@ -636,12 +640,23 @@ def zstack_element(run, sdata):
 
 
 def st_zstack(run, unit):
-    """Check the z-stack source and its placement; the element itself is attached lazily at
-    downsample time (zstack_element), never written into the zarr."""
+    """Stack the morphology planes into the store, under ZSTACK_KEY.
+
+    It has to BE in the store rather than stay a lazy element over the ome.tif, because the two
+    stages after it read the STORE: `tile` slices the store's image elements, and a tiled 3D
+    downsample reads its image out of the crops. A lazy element reaches neither -- which is exactly
+    how a tiled 3D run failed, first in tile (slicing a key that was not there) and then in
+    downsample (an in-memory element the crops never saw). Writing it is also what the run
+    directory's size estimate has always assumed.
+    """
     sdata = read_sdata(run.sdata(unit))
     el, src = zstack_element(run, sdata)
+    sdata.images[ZSTACK_KEY] = el
+    # write=False above, then persist(): persist deletes an element already on disk before writing
+    # it, which is the only way re-running this stage can work.
+    persist(sdata, [ZSTACK_KEY])
     shape = tuple(scale0(el).shape)
-    return {"source": str(src), "shape_czyx": list(shape), "copied": False}
+    return {"source": str(src), "key": ZSTACK_KEY, "shape_czyx": list(shape)}
 
 
 def st_tile(run, unit):
@@ -649,7 +664,7 @@ def st_tile(run, unit):
     cfg = run.cfg
     zarr = run.sdata(unit)
     sdata = read_sdata(zarr)
-    keys = [image_key_2d(run, sdata)] + (["ssaft_zstack"] if cfg["dimension"] == 3 else [])
+    keys = [image_key_2d(run, sdata)] + ([ZSTACK_KEY] if cfg["dimension"] == 3 else [])
     crops = run.udir(unit) / "crops"
     if crops.exists() and any(crops.glob("*.zarr")):
         # this stage never finished for this run (state says so), so the tiles are its own partial
@@ -712,15 +727,26 @@ def st_downsample(run, unit):
         # name the molecules explicitly: CosMx units also carry the vendor cell centroids as points
         kw["element_name"] = transcripts_key(sdata, cfg["platform"])
         if cfg["dimension"] == 3:
-            # always the lazy element over the source file (even where an older run copied the
-            # stack into the zarr): its planes are decoded straight from the file, in parallel
-            sdata.images["ssaft_zstack_src"], _ = zstack_element(run, sdata)     # in memory only
-            kw["images"] = "ssaft_zstack_src"
+            # The z-stack the zstack stage wrote into the store, so that it is in the crops too.
+            # The parameter is image_key, not images: ssaft 0.1.0's downsample_vector has no
+            # 'images' and translates nothing to it, whatever the 3D example in its own docs says --
+            # the verified 3D notebook passes image_key.
+            if ZSTACK_KEY not in sdata.images:
+                raise RuntimeError(f"images[{ZSTACK_KEY!r}] is missing from the store; run the "
+                                   f"zstack stage before downsample")
+            kw["image_key"] = ZSTACK_KEY
         else:
             kw["image_key"] = image_key_2d(run, sdata)
         if chunked:
+            # element_name is deliberately dropped here. In the chunked 3D path ssaft reads each tile
+            # with selection=('images',) and then asks _transcripts_z_mid for a POINTS element of that
+            # images-only object: naming one raises "points element 'transcripts' not found.
+            # Available: []", while leaving it unset makes _pick_element return None and the stack
+            # place its own planes. The verified 3D notebook omits it for the same reason. Tiles carry
+            # exactly the points the tiler kept, so nothing is ambiguous for the chunked reader.
             adata = an.downsample_vector(z=cfg["dimension"], chunked=True,
-                                         sdata_dir=str(run.udir(unit) / "crops"), **kw)
+                                         sdata_dir=str(run.udir(unit) / "crops"),
+                                         **{k: v for k, v in kw.items() if k != "element_name"})
         else:
             adata = an.downsample_vector(sdata, z=cfg["dimension"], **kw)
     if adata.n_obs == 0:
@@ -1032,7 +1058,12 @@ def st_segment(run, unit):
     # exclude_celltypes leaves a type whole instead of cutting it: the watershed assumes one nucleus
     # to one cell, which a syncytium breaks. An excluded type is labelled by connected component, so
     # each contiguous body stays one object with obs['n_nuclei'] counting the nuclei inside it.
-    for k in ("min_area_um2", "max_area_um2", "max_volume_um3", "simplify", "seed_rule",
+    # Only the cap that matches the dimension is passed. run.json carries both, because the question
+    # setting them is asked per dimension and the other one is never asked -- but segment_cells
+    # REJECTS the wrong one outright ("max_area_um2 is the 2D bound; a 3D run caps the volume"), so
+    # handing it both fails every 3D run.
+    cap = "max_volume_um3" if run.cfg["dimension"] == 3 else "max_area_um2"
+    for k in ("min_area_um2", cap, "simplify", "seed_rule",
               "exclude_celltypes", "nuclei_frame"):            # run.json may override these
         if seg.get(k) is not None:
             kw[k] = seg[k]

@@ -11,7 +11,7 @@ on where the nuclei come from.
 | stage | platforms | reads | writes, under `units/<unit>/` | typical time |
 |---|---|---|---|---|
 | `load` | all | the raw dataset, via `spatialdata_io` | `ssaft_sdata.zarr` | minutes (CosMx: one store per FOV) |
-| `zstack` | transcript, 3D | the z-stack files | nothing -- the stack is attached lazily at downsample time, never copied into the store | seconds |
+| `zstack` | transcript, 3D | the z-stack files | `images['ssaft_zstack']` in the store | minutes, and the disk the run estimate allows for |
 | `tile` | Xenium 3D, or wherever the user asked | `ssaft_sdata.zarr` | `crops/r*_c*.zarr` | minutes |
 | `panel_vf` | Visium HD, Stereo-seq | the store's bins and image, plus the knowledge graph's markers | `panel.txt`, `ssaft_store/vf_normalized`, `ssaft_store/vf_norm` | 10-60 min |
 | `downsample` | all | `ssaft_sdata.zarr` or `crops/`, plus the stored field on a count platform | `ssaft_store/`, `anchors.h5ad`, `plots/anchors.png` | minutes to an hour in 3D |
@@ -43,6 +43,17 @@ map, so changing it re-runs that leg and nothing earlier.
 `run_stage.py` asserts `run.json` "ssaft_requires" against the installed `ssaft` version before the
 first stage. A version that moved under the skill is found here, at startup, rather than by the user
 somewhere in the middle of a six-hour map.
+
+## The 3D z-stack is written, not read lazily
+
+`zstack` materialises the morphology planes into `images['ssaft_zstack']`. It has to, because the two
+stages after it read the **store**: `tile` slices the store's image elements, and a tiled 3D
+downsample reads its image out of the crops. A lazy element over the ome.tif reaches neither.
+
+`downsample` is then given **`image_key='ssaft_zstack'`**. The parameter is `image_key`, not `images`
+-- `downsample_vector` in ssaft 0.1.0 has no `images` parameter and translates nothing to it, whatever
+the 3D example in its own documentation shows. The verified 3D notebook passes `image_key`, and so
+does this.
 
 ## Platform notes
 
