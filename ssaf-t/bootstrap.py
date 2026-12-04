@@ -174,33 +174,41 @@ def probe(py: Path, mods) -> dict:
     return json.loads(r.stdout.strip().splitlines()[-1])
 
 
-# The packages whose versions decide whether clustering works. The GPU lock pins every one of
-# them; a CPU install used to pin NOTHING, so it resolved whatever was newest that day and could
-# land on a combination nobody had run -- which is how a CPU-only machine hit scanpy calling
-# `.getnnz()` on a scipy sparse ARRAY while the identical code passed on every GPU host. Constrain
-# these to the lock's verified versions on CPU too, and leave the rest of the resolution free.
-CPU_PINNED = ("numpy", "scipy", "scikit-learn", "scanpy", "anndata", "pynndescent")
+# A CPU install used to pin NOTHING: `uv pip install <src>` with no lock and no constraints. That
+# is not "the newest of everything", it is an unconstrained solve, and it goes wrong in two ways at
+# once. It picks versions nobody has run together -- pynndescent 0.8.0, which returns its kNN graph
+# as a scipy sparse ARRAY that the locked scanpy 1.11.5 then calls .getnnz() on, crashing every
+# CPU clustering run -- and it backtracks to absurd ones to settle conflicts, observed on a real
+# install as s3fs 0.2.0 and six 1.7.3 where the lock says 2026.4.0 and 1.17.0. A GPU host could
+# never hit either, because it installs the lock. So a CPU host constrains to that same lock, minus
+# the packages that only exist on a CUDA machine.
+CUDA_ONLY = ("nvidia-", "cuda", "cupy", "cudf", "cuml", "cugraph", "cuvs", "rapids",
+             "pylibraft", "raft-", "rmm-", "dask-cuda", "torch", "triton")
+# The handful whose versions decide whether clustering works at all, for the narrower second try.
+CPU_CORE = ("numpy", "scipy", "scikit-learn", "scanpy", "anndata", "pynndescent")
 
 
-def cpu_constraints(src: Path, prefix: Path) -> Path | None:
-    """The verified versions of CPU_PINNED, lifted from the GPU lock into a constraints file."""
+def lock_pins(src: Path) -> list[str]:
+    """Every `name==version` in the GPU lock that can exist on a CPU-only machine."""
     lock = src / "requirements-lock.txt"
     if not lock.exists():
-        return None
-    want = {n.lower(): None for n in CPU_PINNED}
+        return []
+    pins = []
     for line in lock.read_text().splitlines():
-        line = line.split("#", 1)[0].strip()
-        if "==" not in line:
+        line = line.split("#", 1)[0].split(";", 1)[0].strip()
+        if "==" not in line or line.startswith("-"):
             continue
-        name = line.split("==", 1)[0].strip().lower().replace("_", "-")
-        if name in want and want[name] is None:
-            want[name] = line.split(";", 1)[0].strip()
-    pins = [v for v in want.values() if v]
+        name = line.split("==", 1)[0].strip().lower()
+        if not any(m in name for m in CUDA_ONLY):
+            pins.append(line)
+    return pins
+
+
+def write_constraints(pins: list[str], path: Path) -> Path | None:
     if not pins:
         return None
-    out = prefix / "cpu-constraints.txt"
-    out.write_text("\n".join(pins) + "\n")
-    return out
+    path.write_text("\n".join(pins) + "\n")
+    return path
 
 
 def build_env(prefix: Path, src: Path, gpu: bool, avx512: bool, log: Path) -> Path:
@@ -220,17 +228,25 @@ def build_env(prefix: Path, src: Path, gpu: bool, avx512: bool, log: Path) -> Pa
         run([uv, "pip", "install", "--python", py, "-r", lock, *GPU_INDEXES], log, env=env)
         run([uv, "pip", "install", "--python", py, "--no-deps", *simd, src], log, env=env)
     else:
-        # Constrained to the lock's versions where we have them; if that cannot resolve on this
-        # platform, fall back to a free resolution rather than refusing to install, and say so --
-        # an unpinned environment that runs beats a pinned one that will not build.
-        cons = cpu_constraints(src, prefix)
+        # Three tries, narrowing: the whole CPU-able lock, then only the packages that decide
+        # whether clustering works, then free. Each step gives up some verification to stay
+        # installable on a platform the lock was not resolved for -- an environment that runs
+        # beats a pinned one that will not build -- and each says which one it ended up on,
+        # because "it installed" and "it installed the versions we tested" are different claims.
         head = [uv, "pip", "install", "--python", py, *simd]
-        if cons is None or run([*head, "--constraint", cons, src], log, env=env,
-                               check=False).returncode != 0:
-            if cons is not None:
-                say("[3/5] the verified CPU pins did not resolve here; installing unconstrained "
-                    "(report this with your platform and python version)")
-            run([*head, src], log, env=env)
+        allp = lock_pins(src)
+        core = [l for l in allp if l.split("==", 1)[0].strip().lower() in CPU_CORE]
+        attempts = [("the full CPU lock", allp), ("the core pins only", core), ("unconstrained", [])]
+        for i, (label, pins) in enumerate(attempts):
+            cons = write_constraints(pins, prefix / "cpu-constraints.txt")
+            cmd = [*head, "--constraint", str(cons), src] if cons else [*head, src]
+            last = i == len(attempts) - 1
+            if run(cmd, log, env=env, check=last).returncode == 0:
+                if i:
+                    say(f"[3/5] NOT the verified versions: {attempts[i - 1][0]} would not resolve "
+                        f"on this platform, so the install fell back to {label}. Report this with "
+                        f"your OS, architecture and python version.")
+                break
 
     # Only what CeLLMan needs and SSAF-T did not already bring. Never its requirements.txt wholesale:
     # see CELLMAN_IMPORTS.
