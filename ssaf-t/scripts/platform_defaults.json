@@ -79,8 +79,8 @@
                "tile_size_unit": "Xenium morphology pixels (0.2125 um)"},
       "image": {"key": "morphology_focus", "channel": null, "revert_image": false, "intensity": "luminance"},
       "downsample": {
-        "2": {"n_samples": 5, "block_um": 10, "otsu_mult": null, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian"},
-        "3": {"n_samples": 10, "block_um": 10, "otsu_mult": 0.6, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian", "verified": true}
+        "2": {"n_samples": 5, "block_um": 10, "otsu_mult": 0.6, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian"},
+        "3": {"n_samples": 5, "block_um": 10, "otsu_mult": 0.6, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian", "verified": true, "_n_samples_verified": 10}
       },
       "segment": {"nuclei_source": "vendor", "nuclei": "nucleus_boundaries"}
     },
@@ -99,8 +99,8 @@
       "tile": {"enabled": false, "tile_size": 20000, "tile_size_unit": "units of the 'global' coordinate system"},
       "image": {"key": "auto", "channel": null, "revert_image": false, "intensity": "luminance"},
       "downsample": {
-        "2": {"n_samples": 5, "block_um": 10, "otsu_mult": null, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian"},
-        "3": {"n_samples": 10, "block_um": 10, "otsu_mult": null, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian", "verified": true}
+        "2": {"n_samples": 5, "block_um": 10, "otsu_mult": 0.6, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian"},
+        "3": {"n_samples": 5, "block_um": 10, "otsu_mult": 0.6, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian", "verified": true, "_n_samples_verified": 10}
       },
       "segment": {"nuclei_source": "cellpose"}
     },
@@ -121,8 +121,8 @@
       "tile": {"enabled": false},
       "image": {"key": "composite", "channel": null, "revert_image": false, "intensity": "max"},
       "downsample": {
-        "2": {"n_samples": 5, "block_um": 10, "otsu_mult": null, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian"},
-        "3": {"n_samples": 10, "block_um": 10, "otsu_mult": null, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian"}
+        "2": {"n_samples": 5, "block_um": 10, "otsu_mult": 0.6, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian"},
+        "3": {"n_samples": 5, "block_um": 10, "otsu_mult": 0.6, "bandwidth": 2.5, "sampling_distance": 1.0, "kernel": "gaussian"}
       },
       "segment": {"nuclei_source": "vendor", "nuclei": "cell_centroids"}
     },

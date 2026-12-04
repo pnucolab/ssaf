@@ -113,8 +113,9 @@ The loop, until `rounds` comes back empty:
    `RUN/answers.json` -- that is what retires it, and it is what ends this loop, so a round you ask
    without recording comes back at you forever.
 5. Go back to step 2. **Re-resolving after every round is the point**: an answer changes what comes
-   next. Answering 3D adds the z-stack and seed-rule questions and moves the anchor default from 5 to
-   10; switching segmentation off removes the seed-rule question altogether.
+   next. Answering 2D drops the z-stack and seed-rule questions and turns the segmentation size
+   cap from a volume into an area; switching segmentation off removes the seed-rule and size-cap
+   questions altogether.
 
 **One phase per stage.** `--phase` names a stage -- `setup`, `tile`, `downsample`, `cluster`,
 `annotate`, `filter`, `segment` -- and you run the loop above once per stage, **immediately before

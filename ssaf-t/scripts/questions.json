@@ -144,11 +144,11 @@
    },
    "doc": "downsample",
    "unit": "per 10 um block",
-   "default_why": "the value the verified runs used (in 3D this is per plane)",
+   "default_why": "in 3D this counts per PLANE, so the z-stack already multiplies it -- the same number samples far more anchors than it does in 2D. In 2D it is the value the verified runs used",
    "alternatives": [
     {
      "factor": 2,
-     "why": "more anchors resolve rarer cell types, at the cost of a slower clustering and a longer annotation"
+     "why": "more anchors resolve rarer cell types, at the cost of a slower clustering and a longer annotation. In 3D this is the value the verified run used"
     },
     {
      "factor": 0.5,
@@ -170,15 +170,12 @@
     "null": "Otsu as computed",
     "0.6": "0.6 x Otsu, a wider mask"
    },
-   "default_why": "Otsu's threshold on this image, unaltered",
+   "default_why": "a wider mask than Otsu computes, which keeps sparse stroma",
    "alternatives": [
     {
-     "value": 0.6,
-     "why": "a wider mask that keeps sparse stroma. Lowering it is not free: it admits background, and the anchors it adds there dilute the real ones rather than adding detail"
-    },
-    {
      "value": 1.0,
-     "why": "Otsu as computed, when the platform default lowers it"
+     "label": "Otsu as computed",
+     "why": "the tighter mask. Widening the mask is not free: it admits background, and the anchors it adds there dilute the real ones rather than adding detail. On one measured Xenium kidney run 0.6 nearly doubled the anchors but recovered stromal labels WORSE than 1.0 (fibroblast 37 -> 28 percent, endothelial 32 -> 21, overall 78 -> 76); only immune cells improved"
     }
    ],
    "phase": "downsample"
