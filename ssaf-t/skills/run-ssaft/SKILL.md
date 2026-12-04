@@ -39,6 +39,16 @@ and for emphasis use bold.
   package versions yourself, with `pip install` or `uv pip install`. SSAF-T is meant to run from one
   pasted prompt, so a repair the installer can do is a repair you do, now, not a command you hand
   the user to paste.
+  - **Why the line is drawn there**, so you can apply it to a situation not listed here: the
+    results depend on the package versions, and `requirements-lock.txt` is the combination that has
+    actually been run. Swapping a version to make an error go away produces a run whose numbers
+    nobody has checked, which the user cannot reproduce because nothing records what you changed,
+    and which the next `bootstrap.py` silently undoes. An error is not a licence to pick versions;
+    it is a reason to call the installer, which picks them from the lock.
+  - When the installer cannot fix it -- no wheel for this platform, a dependency the lock does not
+    cover -- stop and say exactly that, with the versions involved. Do not improvise a way around
+    it, and do not present "downgrade X" as an option as though it were equivalent: it trades a
+    failure you can see for results you cannot check.
 - Do not edit the SSAF-T source, the CeLLMan files or the user's raw data. Do not delete anything a
   previous run produced without asking.
 - Do not change a value the user chose. If a stage fails because of one, explain it and ask.

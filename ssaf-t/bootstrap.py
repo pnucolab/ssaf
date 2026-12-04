@@ -111,11 +111,42 @@ def have_gpu() -> bool:
     return run(["nvidia-smi", "-L"]).returncode == 0
 
 
+def cxx_fix() -> str:
+    """How to get a C++ compiler on this machine. Platform-specific, because the generic advice is
+    wrong on two of the three: `apt install build-essential` does nothing on macOS, and
+    `xcode-select` does not exist on Linux."""
+    if sys.platform == "darwin":
+        return "xcode-select --install   (Apple's command-line tools, then re-run this script)"
+    conda = ("without root: micromamba create -y -p ~/.ssaf-t/toolchain -c conda-forge "
+             "gxx_linux-64, then re-run with CXX=~/.ssaf-t/toolchain/bin/x86_64-conda-linux-gnu-g++")
+    for mgr, cmd in (("apt", "sudo apt install build-essential"),
+                     ("dnf", "sudo dnf install gcc-c++"),
+                     ("yum", "sudo yum install gcc-c++"),
+                     ("zypper", "sudo zypper install gcc-c++"),
+                     ("pacman", "sudo pacman -S gcc")):
+        if shutil.which(mgr):
+            return f"{cmd}   -- or, {conda}"
+    return conda
+
+
+def have_cxx() -> bool:
+    """SSAF-T's meson project declares project('ssaft', 'cpp'), so installing it compiles C++.
+    Without a compiler the install dies deep inside the build with a meson error, which is not the
+    one clear thing this script promises to print."""
+    cxx = os.environ.get("CXX")
+    if cxx:
+        return bool(shutil.which(cxx) or Path(cxx).exists())
+    return any(shutil.which(c) for c in ("c++", "g++", "clang++"))
+
+
 def preflight(gpu: bool, dataset: Path | None) -> dict:
     for tool, fix in (("git", "install git from your distribution's packages"),
                       ("uv", "curl -LsSf https://astral.sh/uv/install.sh | sh")):
         if not shutil.which(tool):
             raise Fail(f"{tool} is not on PATH", fix)
+    if not have_cxx():
+        raise Fail("no C++ compiler was found (c++, g++ or clang++); installing SSAF-T compiles "
+                   "its extension, so the build cannot start", cxx_fix())
     if gpu and not have_gpu():
         raise Fail("no NVIDIA GPU is visible (nvidia-smi found nothing)",
                    "install the CUDA 13 driver, or re-run with --no-gpu to build a CPU-only "
@@ -123,7 +154,7 @@ def preflight(gpu: bool, dataset: Path | None) -> dict:
     if dataset is not None and not dataset.exists():
         raise Fail(f"the dataset path does not exist: {dataset}",
                    "check the path; it is the raw vendor output directory, not a file")
-    say(f"[1/5] preflight ok -- git, uv{', NVIDIA GPU' if gpu else ', CPU only'}")
+    say(f"[1/5] preflight ok -- git, uv, C++{', NVIDIA GPU' if gpu else ', CPU only'}")
     return {"gpu": gpu, "avx512": _has_avx512()}
 
 
@@ -228,25 +259,38 @@ def build_env(prefix: Path, src: Path, gpu: bool, avx512: bool, log: Path) -> Pa
         run([uv, "pip", "install", "--python", py, "-r", lock, *GPU_INDEXES], log, env=env)
         run([uv, "pip", "install", "--python", py, "--no-deps", *simd, src], log, env=env)
     else:
-        # Three tries, narrowing: the whole CPU-able lock, then only the packages that decide
-        # whether clustering works, then free. Each step gives up some verification to stay
-        # installable on a platform the lock was not resolved for -- an environment that runs
-        # beats a pinned one that will not build -- and each says which one it ended up on,
-        # because "it installed" and "it installed the versions we tested" are different claims.
+        # Two tries, narrowing: the whole CPU-able lock, then only the packages that decide whether
+        # clustering works. There is deliberately NO unconstrained third try. An earlier version
+        # had one, on the reasoning that an environment which runs beats a pinned one that will
+        # not build -- that reasoning is wrong here, and it is measurable. Resolving this
+        # pyproject with nothing pinned returns pynndescent 0.8.0 (which crashes clustering),
+        # s3fs 0.2.0 and six 1.17.0 -> 1.7.3, a 2014 release: the solver backtracks to absurd
+        # versions to settle conflicts the lower bounds do not prevent. 78 packages come out
+        # different. That is not a degraded install, it is a broken one that reports success, so
+        # failing here with the reason is the better outcome.
         head = [uv, "pip", "install", "--python", py, *simd]
         allp = lock_pins(src)
         core = [l for l in allp if l.split("==", 1)[0].strip().lower() in CPU_CORE]
-        attempts = [("the full CPU lock", allp), ("the core pins only", core), ("unconstrained", [])]
+        attempts = [("the full CPU lock", allp), ("the core pins only", core)]
+        used = None
         for i, (label, pins) in enumerate(attempts):
             cons = write_constraints(pins, prefix / "cpu-constraints.txt")
-            cmd = [*head, "--constraint", str(cons), src] if cons else [*head, src]
-            last = i == len(attempts) - 1
-            if run(cmd, log, env=env, check=last).returncode == 0:
+            if not cons:
+                continue
+            if run([*head, "--constraint", str(cons), src], log, env=env, check=False).returncode == 0:
+                used = label
                 if i:
-                    say(f"[3/5] NOT the verified versions: {attempts[i - 1][0]} would not resolve "
-                        f"on this platform, so the install fell back to {label}. Report this with "
-                        f"your OS, architecture and python version.")
+                    say(f"[3/5] NOT the fully verified versions: {attempts[i - 1][0]} would not "
+                        f"resolve on this platform, so only the core packages are pinned. Report "
+                        f"this with your OS, architecture and python version.")
                 break
+        if used is None:
+            raise Fail("SSAF-T would not install at the verified package versions on this platform",
+                       "the install log has the resolver's reason. Do NOT install it unpinned to "
+                       "get past this: with nothing pinned the solver picks versions that crash "
+                       "clustering and others from a decade ago, and the run would look fine and "
+                       "be wrong. Report the resolver error with your OS, architecture and "
+                       "python version.")
 
     # Only what CeLLMan needs and SSAF-T did not already bring. Never its requirements.txt wholesale:
     # see CELLMAN_IMPORTS.

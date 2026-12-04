@@ -1117,7 +1117,24 @@ MEM_RESERVE_FRACTION = 0.15    # ... but never more than this share of a small m
 MEM_PLATFORM_GIB = {("merscope", "downsample"): 230, ("merscope", "map"): 160, ("cosmx", "load"): 200, ("cosmx", "downsample"): 150}
 
 
+def _psutil_mem():
+    """(available, total) in GiB from psutil, or (None, None). psutil is an SSAF-T dependency and
+    this script runs in that environment, so it is normally there -- and it is the right answer on
+    every platform, because it knows what each OS means by "available". Measured together on one
+    Linux host: psutil 572 GiB, /proc/meminfo 573 GiB, sysconf 23 GiB. The sysconf figure counts
+    only free pages, so it undercounts by 25x wherever the page cache is warm."""
+    try:
+        import psutil
+        vm = psutil.virtual_memory()
+        return vm.available / 2**30, vm.total / 2**30
+    except Exception:                                             # noqa: BLE001
+        return None, None
+
+
 def _total_mem_gib():
+    total = _psutil_mem()[1]
+    if total:
+        return total
     try:
         return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**30
     except (ValueError, OSError, AttributeError):
@@ -1125,10 +1142,11 @@ def _total_mem_gib():
 
 
 def _meminfo_exact():
-    """Is the available-memory figure trustworthy? Only /proc/meminfo's MemAvailable is: it counts
-    reclaimable page cache. The sysconf fallback counts free pages only and badly undercounts --
-    573 GiB vs 20.8 GiB for the same moment on one Linux host -- so a gate driven by it can refuse
-    a stage the machine has ample room for."""
+    """Is the available-memory figure trustworthy? psutil and /proc/meminfo both are; they count
+    reclaimable page cache. The sysconf fallback does not, and a gate driven by it can refuse a
+    stage the machine has ample room for."""
+    if _psutil_mem()[0] is not None:
+        return True
     try:
         return "MemAvailable:" in Path("/proc/meminfo").read_text()
     except OSError:
@@ -1142,6 +1160,9 @@ def _mem_available_gib():
     function -- the `return float("inf")` below never ran, so the map stage died before it started
     rather than falling back. sysconf is the portable measure; on macOS it undercounts, because the
     OS compresses and caches aggressively, so it errs toward waiting rather than overcommitting."""
+    avail = _psutil_mem()[0]
+    if avail is not None:
+        return avail
     try:
         for line in Path("/proc/meminfo").read_text().splitlines():
             if line.startswith("MemAvailable:"):

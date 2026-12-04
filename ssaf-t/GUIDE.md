@@ -49,6 +49,14 @@ fix reaches this machine -- and skipping it leaves the user running whatever was
 they first installed, which is exactly how a bug that was fixed weeks ago bites someone again. It
 costs a second and touches no package.
 
+If the `pull` itself fails, do not reinstall and do not start repairing the checkout. A
+`--ff-only` pull refuses for two ordinary reasons: there is no network right now, or someone edited
+that checkout by hand so the branch has diverged. Neither is a reason to throw the environment
+away. Go on to `--check`, and if that says the environment is fine, run the dataset on the code
+already on disk -- then tell the user, in one line, that this machine is running the version it was
+installed with and the pull could not update it, with the git error. They can fix the checkout when
+they want to; it is not this run's problem.
+
 On `INSTALLED`, **skip steps 1 and 2 and go straight to step 3.** That is the whole of a repeat
 run's setup: three commands, a couple of seconds. Reinstalling "to be safe" costs minutes and
 changes nothing the pull did not already.
@@ -122,7 +130,17 @@ only to install, to repair what `--check` reported, or because the user asked to
 
 If it exits non-zero it prints exactly one thing to fix -- a missing `uv`, no NVIDIA driver, a
 dataset path it cannot read. Tell the user that one thing, in English, and stop. Do not try to
-install the pieces by hand.
+install the pieces by hand, and do not work around a version conflict by picking versions
+yourself: SSAF-T's results depend on the combination in `requirements-lock.txt`, and an
+environment you assembled to get past an error is one whose output nobody has checked and the
+user cannot reproduce. A failure you report is recoverable; a run on an unverified environment
+looks like it worked.
+
+A missing **build prerequisite** is a different thing from a package version, and the script
+tells them apart for you. `git`, `uv` and a C++ compiler are not in the lock, do not affect any
+result, and without them nothing installs at all; preflight checks each one and prints the exact
+command for this machine. Still give that command to the user rather than running it: these
+need `sudo`, or open a system dialog, and they change the machine rather than this run.
 
 Useful flags, only when the situation calls for one:
 
