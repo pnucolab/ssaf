@@ -34,16 +34,28 @@ run this is:
 cat ~/.ssaf-t/install.json
 ```
 
-**If that file exists**, an install finished here. It records absolute paths -- `bootstrap`, `python`,
-`scripts`, `skill_md` -- so you need neither the clone nor a reinstall. Verify it and go:
+**If that file exists**, an install finished here. It records absolute paths -- `bootstrap`,
+`python`, `scripts`, `skill_md` -- so you need neither a fresh clone nor a reinstall. Update the
+checkout those paths point into, then verify:
 
 ```bash
+git -C "$(dirname "$(dirname "<its "bootstrap" value>")")" pull --ff-only
 python3 "<its "bootstrap" value>" --check
 ```
 
-On `INSTALLED`, **skip steps 1 and 2 and go straight to step 3.** That is the whole of a repeat run's
-setup: two commands, a couple of seconds. Cloning again or reinstalling "to be safe" costs minutes
-and changes nothing.
+The `pull` is not optional and it is not the same thing as reinstalling. The skill and the stage
+scripts are **symlinked** out of that checkout and read from it on every run, so a pull is how a
+fix reaches this machine -- and skipping it leaves the user running whatever was current the day
+they first installed, which is exactly how a bug that was fixed weeks ago bites someone again. It
+costs a second and touches no package.
+
+On `INSTALLED`, **skip steps 1 and 2 and go straight to step 3.** That is the whole of a repeat
+run's setup: three commands, a couple of seconds. Reinstalling "to be safe" costs minutes and
+changes nothing the pull did not already.
+
+If the `pull` reports that the skill files changed, say so in one line: the session you are in
+loaded the old skill at startup, and the new one applies from the next session. Carry on with this
+run regardless -- the stage scripts are read fresh each time, so the fixes in them are already live.
 
 **If `--check` reports that packages differ from the verified lock**, that is the one problem with
 its own quick fix -- a CPU-only install resolves package versions freely and can land on a

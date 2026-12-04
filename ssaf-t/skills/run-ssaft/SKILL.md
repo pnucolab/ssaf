@@ -228,6 +228,11 @@ While it runs:
    `$PY -c "import anndata as ad; print(ad.read_h5ad('<annotated h5ad>').obs['cellman_annotation'].value_counts())"`
    Then `$PY $SCRIPTS/make_plots.py --config RUN/run.json --unit U --what annotation`, and tell the
    user where `plots/annotation.png` is -- a label list is hard to judge and a picture of it is not.
+   - `annotation.png` is the **only** figure that exists at this point, and say so, because the
+     obvious expectation is that the per-cell-type figures arrive with it. They cannot: their first
+     panel is that cell type alone on the cell-type map, and no map exists until `map` has run. They
+     are written at the end of `filter`, one per cell type, and `filter` reports their paths. Tell
+     the user that now rather than leaving them looking for files that are not due yet.
 5. Offer the interactive phase (step 4b) before continuing. A user who wants to change a label is
    far better served now than after hours of mapping.
    With three judges there is also a `consensus_report.md` saying where they disagreed. Mention it
@@ -276,6 +281,10 @@ One refinement at a time:
      `$PY $SCRIPTS/make_plots.py --config RUN/run.json --unit U --what annotation,celltypes
      --revision revision_NN --column cellman_free_annotation`. Report the deltas and point at the
      new directory; the previous revisions stay exactly as they were, so the two can be compared.
+     - Refining **before** `map` has run gives you `annotation.png` and nothing else: the
+       per-cell-type figures need the cell-type map, so `make_plots.py` logs that it skipped them
+       and writes no `celltype/` directory. That is correct, not a failure. Say which figures the
+       revision actually produced -- do not report `celltype/` files that were never written.
 4. Report what came back, in English: which leaves moved, which did not, and what the
    evidence refused. A refinement that found nothing is a real answer -- do not soften it.
 5. Ask whether there is anything else. Each round is a fresh spawn on the same directory, and each

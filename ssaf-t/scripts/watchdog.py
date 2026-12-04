@@ -35,6 +35,13 @@ def now():
 
 
 def meminfo():
+    """The watchdog is for the shared Linux host and reads /proc throughout -- MemAvailable here,
+    and each process's statm below. There is no portable stand-in for per-process RSS, so rather
+    than half-work elsewhere it says plainly that it cannot run."""
+    if not Path("/proc/meminfo").exists():
+        raise SystemExit("watchdog.py needs /proc, so it runs on Linux only. It guards a shared "
+                         "host against a batch exhausting its memory; a single run does not need "
+                         "it, and run_stage.py does its own memory gating on every platform.")
     m = {}
     for line in Path("/proc/meminfo").read_text().splitlines():
         k, v = line.split(":", 1)

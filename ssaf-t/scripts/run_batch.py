@@ -262,9 +262,19 @@ def run_one(name, run_dir: Path, cfg: dict, a, state: BatchState, batch: Path) -
 
 
 def mem_available_gb() -> float:
-    for line in Path("/proc/meminfo").read_text().splitlines():
-        if line.startswith("MemAvailable:"):
-            return int(line.split()[1]) / 2**20
+    """Available memory in GiB, or inf when it cannot be measured. /proc/meminfo is Linux-only --
+    reading it unguarded on macOS raises FileNotFoundError out of the caller -- and sysconf is the
+    portable fallback. It counts only free pages, not reclaimable cache, so it reads low."""
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) / 2**20
+    except OSError:
+        pass
+    try:
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**30
+    except (ValueError, OSError, AttributeError):
+        pass
     return float("inf")
 
 

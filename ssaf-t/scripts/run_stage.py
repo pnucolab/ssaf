@@ -1108,7 +1108,8 @@ STAGES = dict(load=st_load, zstack=st_zstack, tile=st_tile, panel_vf=st_panel_vf
 # and segment at ~30 B/voxel (XEN002: 260 GiB on 8.0 G). 40 keeps a margin without stalling a stage
 # behind a reservation twice the size of what it uses.
 MEM_PER_VOXEL = {"filter": 40, "segment": 40, "map": 30}   # map: 57-126 GiB on 2-8 G-voxel 3D maps
-MEM_RESERVE_GIB = 80           # kept free for everything else on the host
+MEM_RESERVE_GIB = 80           # kept free for everything else on a big SHARED host
+MEM_RESERVE_FRACTION = 0.15    # ... but never more than this share of a small machine's RAM
 # stages whose peak does not follow the map size: a MERSCOPE downsample holds the whole z-stack plane
 # pipeline and ~0.5 billion transcripts (~220 GiB measured)
 # a MERSCOPE map holds the transcripts on the host plus ~10 M anchor vectors (MER073: 143 GiB)
@@ -1116,11 +1117,54 @@ MEM_RESERVE_GIB = 80           # kept free for everything else on the host
 MEM_PLATFORM_GIB = {("merscope", "downsample"): 230, ("merscope", "map"): 160, ("cosmx", "load"): 200, ("cosmx", "downsample"): 150}
 
 
+def _total_mem_gib():
+    try:
+        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**30
+    except (ValueError, OSError, AttributeError):
+        return None
+
+
+def _meminfo_exact():
+    """Is the available-memory figure trustworthy? Only /proc/meminfo's MemAvailable is: it counts
+    reclaimable page cache. The sysconf fallback counts free pages only and badly undercounts --
+    573 GiB vs 20.8 GiB for the same moment on one Linux host -- so a gate driven by it can refuse
+    a stage the machine has ample room for."""
+    try:
+        return "MemAvailable:" in Path("/proc/meminfo").read_text()
+    except OSError:
+        return False
+
+
 def _mem_available_gib():
-    for line in Path("/proc/meminfo").read_text().splitlines():
-        if line.startswith("MemAvailable:"):
-            return int(line.split()[1]) / 2**20
+    """Host memory available right now, in GiB, or inf when it cannot be measured.
+
+    /proc/meminfo is Linux-only, and reading it on macOS raised FileNotFoundError out of this
+    function -- the `return float("inf")` below never ran, so the map stage died before it started
+    rather than falling back. sysconf is the portable measure; on macOS it undercounts, because the
+    OS compresses and caches aggressively, so it errs toward waiting rather than overcommitting."""
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) / 2**20
+    except OSError:
+        pass
+    try:
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**30
+    except (ValueError, OSError, AttributeError):
+        pass
     return float("inf")
+
+
+def _mem_reserve_gib():
+    """How much to keep free for everything else.
+
+    80 GiB is calibrated for the shared host where several batch lanes run at once. On a 24 GiB
+    laptop it is more memory than the machine has, so a map needing 1.6 GiB waited for a condition
+    that could never become true. Scale it to the machine, with 80 as the cap."""
+    total = _total_mem_gib()
+    if not total:
+        return MEM_RESERVE_GIB
+    return min(MEM_RESERVE_GIB, max(1.0, total * MEM_RESERVE_FRACTION))
 
 
 _HELD = {}   # lock path -> open handle this process still holds after its stage started
@@ -1181,18 +1225,39 @@ def wait_for_memory(run, unit, stage):
         if shape is None:
             return None
         need = float(np.prod(shape)) * per / 2**30
+    reserve = _mem_reserve_gib()
+    total = _total_mem_gib()
+    # Waiting only helps when the condition can become true. If the stage plus the reserve does not
+    # fit in the machine's whole RAM, no amount of waiting will free enough, and the loop below
+    # would sit there every 60 s forever -- which is what a fixed 80 GiB reserve did on a 24 GiB
+    # laptop. Say so and start it: the stage may well still fit in what is actually free.
+    if total and need + reserve > total:
+        log(f"{stage} needs ~{need:.1f} GiB and this host has {total:.0f} GiB in total, so the "
+            f"{reserve:.1f} GiB reservation cannot be met by waiting; starting it now")
+        return need
+    # Unbounded waiting is right only when the measurement is right. On the shared Linux host a
+    # lane may legitimately wait half an hour for a 3D filter to finish, and giving up early would
+    # put two 450 GiB stages on the host at once. Where the figure is the undercounting fallback,
+    # waiting forever on it would strand a run that actually had room, so cap it there.
+    deadline = None if _meminfo_exact() else time.time() + 15 * 60
     lockp = Path(run.cfg["run_dir"]).parent / ".heavy_stage.lock"
     _drop(lockp)
     t0, noted = time.time(), False
     while True:
         fh = open(lockp, "a")
         fcntl.flock(fh, fcntl.LOCK_EX)
-        if _mem_available_gib() - MEM_RESERVE_GIB >= need:
+        if _mem_available_gib() - reserve >= need:
+            break
+        if deadline and time.time() > deadline:
+            log(f"{stage} still reports too little memory after 15 min, but this platform has no "
+                f"reliable available-memory figure; starting it rather than waiting on a number "
+                f"that may be wrong")
             break
         fcntl.flock(fh, fcntl.LOCK_UN)
         fh.close()
         if not noted:
-            log(f"{stage} needs ~{need:.0f} GiB; {_mem_available_gib():.0f} GiB available: waiting")
+            log(f"{stage} needs ~{need:.0f} GiB; {_mem_available_gib():.0f} GiB available "
+                f"({reserve:.0f} GiB reserved): waiting")
             noted = True
         time.sleep(60)
     if noted:
