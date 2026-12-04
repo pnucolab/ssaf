@@ -3,11 +3,10 @@
 
 Run it with the Python of the SSAF-T environment (run.json "python"):
 
-    make_plots.py --config RUN_DIR/run.json --unit sample [--what anchors,annotation,celltypes]
+    make_plots.py --config RUN_DIR/run.json --unit sample [--what anchors,annotation]
                   [--revision default_annotation] [--column cellman_annotation]
-    make_plots.py --config RUN_DIR/run.json --unit sample --what celltypes --only "hepatoblast"
 
-Three figures, each at the point in the run where its inputs first exist:
+Two figures, each at the point in the run where its inputs first exist:
 
   anchors.png                      after downsample -- the staining image with the sampled anchors on
                                    it, in red. This is the one figure that catches the mistake that
@@ -17,29 +16,12 @@ Three figures, each at the point in the run where its inputs first exist:
                                    any annotation -- copying it into every revision would only pile
                                    up the same picture.
   <revision>/annotation.png        after the annotation -- the annotated anchors by cell type.
-  <revision>/celltype/*.png        after filter -- one wide figure per cell type, three panels:
-                    1. that cell type alone on the map, in its own colour
-                    2. the vector field of its marker genes
-                    3. those markers' expression across every cell type
 
 Every annotation keeps its own directory. ``--revision`` is `run.json` "map.revision", which travels
 with "map.column": `default_annotation` for the autonomous run, and one directory per refinement that
 actually changed something (`revision_01`, `revision_02`, ...), allocated by
 ``cellman_interactive.py --finish``. A refinement that changed nothing gets no directory, because
 there is nothing new to draw.
-
-Markers come from the annotation's own `celltype_markers.yaml`, which is a TREE: a cell type's entry
-holds its marker tiers (defining / required / supporting) and its child cell types side by side, told
-apart by the value being a list or a dict. A cell type's markers are therefore its own tiers UNION
-every ancestor's, deduplicated -- `embryonic hepatocyte` is scored on its own markers plus
-`hepatoblast`'s plus `epithelial cell`'s. A cell type may also have no body at all, which is a leaf
-with no markers of its own; it still inherits.
-
-Panel 2 differs by platform, and the caption says which was drawn:
-  count platforms      the stored vf_normalized, summed over the marker columns -- the field itself
-  transcript platforms the marker transcripts' own smoothed density, because those platforms never
-                       store a field: it is computed chunk by chunk inside map and consumed as it
-                       goes. The two are not the same quantity and should not be read as one.
 """
 from __future__ import annotations
 
@@ -51,36 +33,13 @@ from pathlib import Path
 
 os.environ.setdefault("NUMPY_MADVISE_HUGEPAGE", "0")
 
-TIERS = ("defining", "required", "supporting")
-WHAT = ("anchors", "annotation", "celltypes")
+WHAT = ("anchors", "annotation")
 
 
 def log(*a):
     print(*a, flush=True)
 
 
-def slug(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "_", str(name).lower()).strip("_") or "unnamed"
-
-
-# ------------------------------------------------------------------------------------- markers
-def collect_markers(node, inherited=()) -> dict[str, list[str]]:
-    """Every cell type in the tree -> its markers, its ancestors' included, in order and unique.
-
-    `node` maps cell-type name -> body. A body's list-valued keys are that cell type's own marker
-    tiers; every other key is a child cell type. A body may be None (a leaf that declares no markers
-    of its own), which still inherits everything above it.
-    """
-    out: dict[str, list[str]] = {}
-    for name, body in (node or {}).items():
-        if name in TIERS:
-            continue                               # a tier of the parent, already taken by the caller
-        body = body or {}
-        own = [g for t in TIERS for g in (body.get(t) or [])]
-        chain = tuple(inherited) + tuple(own)
-        out[name] = list(dict.fromkeys(chain))     # dedup, ancestors first
-        out.update(collect_markers({k: v for k, v in body.items() if k not in TIERS}, chain))
-    return out
 
 
 # --------------------------------------------------------------------------------------- setup
@@ -205,146 +164,6 @@ def fig_annotation(udir: Path, out: Path, column: str):
     return p
 
 
-def marker_field(cfg, an, sdata, genes):
-    """Panel 2's raster, and a caption saying what it actually is."""
-    import numpy as np
-    store_genes = [str(g) for g in (an.dataset.zarr_group["genes"][:] if "genes" in
-                                    an.dataset.zarr_group else [])]
-    hit = [g for g in genes if g in store_genes]
-    if cfg["regime"] == "count" and hit:
-        idx = [store_genes.index(g) for g in hit]
-        vf = an.dataset.vf_normalized
-        arr = np.asarray(vf[..., idx]).sum(axis=-1)
-        while arr.ndim > 2:
-            arr = arr.max(axis=0)
-        return arr, f"stored vector field, {len(hit)} of {len(genes)} markers on the panel"
-
-    # Transcript platforms store no field -- it is built chunk by chunk inside map and consumed as it
-    # is produced -- so the honest stand-in is the markers' own smoothed transcript density.
-    from scipy import ndimage
-    pts = None
-    for k in sdata.points:
-        cols = list(sdata.points[k].columns)
-        if "feature_name" in cols and "x" in cols:
-            pts = sdata.points[k]
-            break
-    if pts is None:
-        return None, "no transcripts and no stored field"
-    df = pts[["x", "y", "feature_name"]]
-    df = df[df["feature_name"].astype(str).isin(list(genes))].compute()
-    if len(df) == 0:
-        return None, f"none of the {len(genes)} markers is in the panel"
-    sd_um = float(cfg["downsample"].get("sampling_distance") or 1.0)
-    bw = float(cfg["downsample"].get("bandwidth") or 2.5)
-    x0, y0 = df["x"].min(), df["y"].min()
-    w = max(int((df["x"].max() - x0) / sd_um) + 1, 2)
-    h = max(int((df["y"].max() - y0) / sd_um) + 1, 2)
-    grid = np.zeros((h, w), dtype="float32")
-    np.add.at(grid, (((df["y"] - y0) / sd_um).astype(int).to_numpy(),
-                     ((df["x"] - x0) / sd_um).astype(int).to_numpy()), 1.0)
-    grid = ndimage.gaussian_filter(grid, bw / sd_um)
-    return grid, (f"marker transcript density ({len(df):,} transcripts, gaussian {bw:g} um) -- "
-                  f"not the stored field, which transcript platforms do not keep")
-
-
-def fig_celltypes(cfg, an, sdata, udir: Path, out: Path, column: str, only=None):
-    import matplotlib
-    matplotlib.use("Agg")
-    import anndata as ad
-    import matplotlib.pyplot as plt
-    import numpy as np
-    import scanpy as sc
-    import yaml
-
-    ymlp = udir / "annotation_out" / "celltype_markers.yaml"
-    if not ymlp.exists():
-        log(f"no {ymlp}: skipping the per-cell-type figures")
-        return []
-    markers = collect_markers(yaml.safe_load(ymlp.read_text()))
-    names, colors = an.dataset.celltype_names_colors()
-    if not names:
-        log("the store carries no cell-type names yet (run map and filter first)")
-        return []
-    h5 = annotated_h5ad(udir)
-    adata = ad.read_h5ad(h5) if h5 else None
-    col = column if (adata is not None and column in adata.obs) else "cellman_annotation"
-
-    (out / "celltype").mkdir(parents=True, exist_ok=True)
-    written = []
-    for i, name in enumerate(names):
-        if only and str(name) != only:
-            continue
-        genes = markers.get(str(name), [])
-        fig, axes = plt.subplots(1, 3, figsize=(21, 6.2), dpi=180)
-        colour = colors[i] if colors is not None and i < len(colors) else "#d62728"
-
-        # 1. this cell type alone, in its own colour.
-        # colors= is a colour PER CELL TYPE, indexed by the type's id -- not a list matching
-        # centroid_indices. Passing the one colour gives IndexError on colors[i] for every type but
-        # the first. Left unset it uses the store's own palette, which is this type's own colour
-        # anyway, so there is nothing to pass.
-        plt.sca(axes[0])
-        try:
-            an.dataset.plot_celltypes_map(centroid_indices=[i], background="white",
-                                          save_to_spatialdata=False)
-        except Exception as e:                                   # noqa: BLE001
-            axes[0].text(0.5, 0.5, f"map unavailable\n{type(e).__name__}: {e}"[:200],
-                         ha="center", va="center", wrap=True)
-        axes[0].set_title(f"{name}", fontsize=12, loc="left", color=colour)
-
-        # 2. the marker genes' field
-        grid, caption = marker_field(cfg, an, sdata, genes)
-        if grid is None:
-            axes[1].text(0.5, 0.5, caption, ha="center", va="center", wrap=True)
-        else:
-            axes[1].imshow(grid, cmap="magma", origin="upper",
-                           vmax=np.percentile(grid[grid > 0], 99) if (grid > 0).any() else None)
-        axes[1].set_title(f"marker field -- {len(genes)} marker{'' if len(genes) == 1 else 's'}",
-                          fontsize=12, loc="left")
-        axes[1].set_xlabel(caption, fontsize=8)
-
-        # 3. those markers across every cell type, drawn here rather than with sc.pl.matrixplot:
-        # matrixplot builds its OWN figure, so with show=False it never lands in this panel -- the
-        # third panel simply came out missing. Mean per (marker, cell type), z-scored along each
-        # marker so a row says where that marker is high, not how abundant it is.
-        present = [g for g in genes if adata is not None and g in adata.var_names]
-        if adata is None or not present:
-            axes[2].text(0.5, 0.5, "no annotated anchors carry these markers",
-                         ha="center", va="center")
-        else:
-            import scipy.sparse as _sp
-            lab = adata.obs[col].astype(str).to_numpy()
-            types = sorted(set(lab))
-            sub = adata[:, present].X
-            sub = sub.toarray() if _sp.issparse(sub) else np.asarray(sub)
-            M = np.vstack([sub[lab == t].mean(axis=0) for t in types]).T     # markers x types
-            Z = (M - M.mean(axis=1, keepdims=True)) / (M.std(axis=1, keepdims=True) + 1e-9)
-            im = axes[2].imshow(Z, cmap="viridis", aspect="auto")
-            axes[2].set_xticks(range(len(types)))
-            axes[2].set_xticklabels(types, rotation=45, ha="right", fontsize=7)
-            axes[2].set_yticks(range(len(present)))
-            axes[2].set_yticklabels(present, fontsize=7)
-            for k, t in enumerate(types):                      # mark this cell type's own column
-                if t == str(name):
-                    axes[2].add_patch(plt.Rectangle((k - .5, -.5), 1, len(present),
-                                                    fill=False, ec=colour, lw=2.5))
-            fig.colorbar(im, ax=axes[2], fraction=0.035, pad=0.02).set_label(
-                "z across cell types", fontsize=7)
-        axes[2].set_title("markers across every cell type", fontsize=12, loc="left")
-        for ax in fig.axes:
-            ax.tick_params(labelsize=8)
-        # Centred, not pinned to x=0.01: on a 21-inch-wide figure a left-pinned suptitle lands in
-        # the far corner, visually detached from the panels it describes.
-        fig.suptitle(f"{name} -- " + " | ".join(genes[:14]) + (" ..." if len(genes) > 14 else ""),
-                     fontsize=10)
-        fig.tight_layout(rect=(0, 0, 1, 0.95))
-        p = out / "celltype" / f"{slug(name)}.png"
-        fig.savefig(p, bbox_inches="tight")
-        plt.close("all")
-        written.append(str(p))
-        log(f"-> {p}  ({len(genes)} markers)")
-    return written
-
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
@@ -352,7 +171,6 @@ def main():
     ap.add_argument("--config", required=True, type=Path)
     ap.add_argument("--unit", default="sample")
     ap.add_argument("--what", default=",".join(WHAT))
-    ap.add_argument("--only", default=None, help="one cell type, for --what celltypes")
     ap.add_argument("--revision", default=None,
                     help="the figure directory under plots/ (default: run.json map.revision)")
     ap.add_argument("--column", default=None,
@@ -373,8 +191,6 @@ def main():
         made["anchors"] = str(fig_anchors(cfg, an, sdata, udir, top) or "")
     if "annotation" in want:
         made["annotation"] = str(fig_annotation(udir, rev, column) or "")
-    if "celltypes" in want:
-        made["celltypes"] = fig_celltypes(cfg, an, sdata, udir, rev, column, a.only)
     print(json.dumps({"ok": True, "plots_dir": str(top), "revision": revision, "column": column,
                       "revision_dir": str(rev), "made": made}, indent=1))
 

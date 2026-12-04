@@ -940,8 +940,7 @@ def st_filter(run, unit):
     import numpy as np
     fm = np.asarray(an.dataset.zarr_group["filtered_celltype_maps"][:])
     kept = round(float((fm >= 0).mean()), 4)
-    fig = plots(run, unit, "celltypes")    # one wide figure per cell type, now that the map exists
-    return {"kept_voxel_fraction": kept, **fig}
+    return {"kept_voxel_fraction": kept}
 
 
 def nuclei_element(run, unit, sdata):

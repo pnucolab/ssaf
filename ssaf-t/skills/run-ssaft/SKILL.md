@@ -72,7 +72,7 @@ Every script but `run_stage.py` is standard-library only and runs with any `pyth
 | `inspect_dataset.py PATH --gpus` | platform, readable or not, images / z-stack / nuclei found, GPUs |
 | `make_config.py --questions --inspect I [--answers A] [--phase P]` | the question rounds still to ask, resolved against this dataset |
 | `segment_nuclei.py --config RUN/run.json --unit U` | the `nuclei` stage: install and run a nucleus segmenter (run_stage.py calls it) |
-| `make_plots.py --config RUN/run.json --unit U --what W` | the quality-control figures; `downsample` and `filter` call it themselves |
+| `make_plots.py --config RUN/run.json --unit U --what W` | the quality-control figures (`anchors`, `annotation`); `downsample` calls it itself |
 | `make_config.py --inspect I --answers A --out RUN/run.json` | validate the answers, write `run.json`, print the summary |
 | `make_config.py --modules [--species S]` | every knowledge-graph module that exists |
 | `run_stage.py --config RUN/run.json --next` / `--stages a,b` / `--plan` | run stages; state in `RUN/state.json`, logs in `RUN/units/<unit>/logs/` |
@@ -97,14 +97,21 @@ cannot give you.
 
 The loop, until `rounds` comes back empty:
 
-1. Put anything the user already stated -- a path, an organ, 3D, a GPU, an output directory -- into
-   `RUN/answers.json` **before** the first call. A question with an answer is never asked.
+1. Put anything the user already stated -- a path, an organ, 2D, a GPU, an output directory -- into
+   `RUN/answers.json` **before** the first call. This does not retire the question: it makes what
+   they said option 1, and they are still asked. **Every question the resolver returns is put to
+   the user.** You never answer one on their behalf, however obvious it looks, and however plainly
+   the request, the dataset or a platform default already implies it -- a value nobody was shown is
+   a value nobody agreed to.
 2. `make_config.py --questions --inspect RUN/inspect.json --answers RUN/answers.json`.
 3. Ask the **first** round, as one AskUserQuestion call. Never reorder the questions, never merge two
-   rounds into one call, never run a stage between rounds.
+   rounds into one call, never run a stage between rounds. Ask every question in the round, even one
+   whose option 1 is already the value in `answers.json`.
 4. Write each answer into `RUN/answers.json` at its `key`, which is a dotted path
    (`downsample.n_samples` becomes `{"downsample": {"n_samples": 5}}`). Also apply everything in the
-   chosen option's `sets`.
+   chosen option's `sets`. Then append the question's `key` to the `_asked` list in
+   `RUN/answers.json` -- that is what retires it, and it is what ends this loop, so a round you ask
+   without recording comes back at you forever.
 5. Go back to step 2. **Re-resolving after every round is the point**: an answer changes what comes
    next. Answering 3D adds the z-stack and seed-rule questions and moves the anchor default from 5 to
    10; switching segmentation off removes the seed-rule question altogether.
@@ -141,7 +148,13 @@ Rendering one question:
   dataset, the host or a lookup. Its text says where they come from -- build them from
   `inspect.json`, `bootstrap.py --check --json` or `helper.py resolve-module` -- and **keep any
   option the resolver did return**, because that one carries the real default.
-- A question `inspect.json` has already settled is skipped, not asked with a single option.
+- A question is never skipped because the answer seems settled. Something `inspect.json`,
+  the request or a platform default already determined is asked anyway, with that value as option 1
+  -- the user confirming it takes one keystroke, and it is the only way they learn the run made that
+  choice. The sole exception is structural: the resolver itself withholds a question that has no
+  meaning in this configuration (the 2D/3D frame on a Visium HD or Stereo-seq run, the 3D seed plane
+  in a 2D run, segmentation parameters when segmentation is off). You never make that call yourself
+  -- ask everything it returns.
 
 When a stage's `rounds` comes back empty: `make_config.py --inspect ... --answers ... --out
 RUN/run.json`. Exit 2 means the answers are not yet runnable -- show the reasons, ask only the
@@ -238,11 +251,6 @@ While it runs:
    `$PY -c "import anndata as ad; print(ad.read_h5ad('<annotated h5ad>').obs['cellman_annotation'].value_counts())"`
    Then `$PY $SCRIPTS/make_plots.py --config RUN/run.json --unit U --what annotation`, and tell the
    user where `plots/annotation.png` is -- a label list is hard to judge and a picture of it is not.
-   - `annotation.png` is the **only** figure that exists at this point, and say so, because the
-     obvious expectation is that the per-cell-type figures arrive with it. They cannot: their first
-     panel is that cell type alone on the cell-type map, and no map exists until `map` has run. They
-     are written at the end of `filter`, one per cell type, and `filter` reports their paths. Tell
-     the user that now rather than leaving them looking for files that are not due yet.
 5. Offer the interactive phase (step 4b) before continuing. A user who wants to change a label is
    far better served now than after hours of mapping.
    With three judges there is also a `consensus_report.md` saying where they disagreed. Mention it
@@ -288,13 +296,9 @@ One refinement at a time:
      directory is made. "That cell type is not there" is a result, and a real one.
    - `changed: true` -- it has allocated `plots/revision_NN/` and printed the label deltas. Draw the
      new figures into it:
-     `$PY $SCRIPTS/make_plots.py --config RUN/run.json --unit U --what annotation,celltypes
+     `$PY $SCRIPTS/make_plots.py --config RUN/run.json --unit U --what annotation
      --revision revision_NN --column cellman_free_annotation`. Report the deltas and point at the
      new directory; the previous revisions stay exactly as they were, so the two can be compared.
-     - Refining **before** `map` has run gives you `annotation.png` and nothing else: the
-       per-cell-type figures need the cell-type map, so `make_plots.py` logs that it skipped them
-       and writes no `celltype/` directory. That is correct, not a failure. Say which figures the
-       revision actually produced -- do not report `celltype/` files that were never written.
 4. Report what came back, in English: which leaves moved, which did not, and what the
    evidence refused. A refinement that found nothing is a real answer -- do not soften it.
 5. Ask whether there is anything else. Each round is a fresh spawn on the same directory, and each
@@ -367,9 +371,8 @@ Everything about them -- the pins, which parameters each takes, and what each fa
   anything further.
 - The figures, in `units/<unit>/plots/`: `anchors.png` at the top (the sampled anchors on the
   staining image), then one directory per annotation -- `default_annotation/`, and a
-  `revision_NN/` for each refinement that changed something -- each holding `annotation.png` (the
-  annotated anchors) and `celltype/<name>.png`, one wide figure per cell type -- that type alone on the map in its own colour, its marker genes' field, and those
-  markers across every cell type. Point at `anchors.png` first whenever a result looks wrong: anchors
+  `revision_NN/` for each refinement that changed something -- each holding `annotation.png`, the
+  annotated anchors by cell type. Point at `anchors.png` first whenever a result looks wrong: anchors
   sitting in the background explain more failures than anything else.
 - Anything skipped or failed, stated as it is.
 

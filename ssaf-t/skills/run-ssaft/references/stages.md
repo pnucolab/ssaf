@@ -18,7 +18,7 @@ on where the nuclei come from.
 | `cluster` | all | `anchors.h5ad` | `<species>_<organ>_cls.h5ad` | minutes |
 | `annotate` | all | the cls h5ad | `annotation_out/` -- written by the CeLLMan caller, not by this stage | 30 min to hours |
 | `map` | all | the store, the annotated h5ad, `celltype_markers.yaml` | `ssaft_store/celltype_maps` and its score volume | 10 min to hours in 3D |
-| `filter` | all | the store | `ssaft_store/filtered_celltype_maps`, `labels['ssaft_celltype_map']`, `images['ssaft_celltype_map_rgb']`, `plots/celltype/*.png` | seconds to minutes |
+| `filter` | all | the store | `ssaft_store/filtered_celltype_maps`, `labels['ssaft_celltype_map']`, `images['ssaft_celltype_map_rgb']` | seconds to minutes |
 | `nuclei` | where `segment.nuclei_source` names a segmenter | the morphology image | `points['ssaft_nuclei']` -- one centroid per nucleus | minutes, plus a one-off install |
 | `segment` | all, where chosen | the store and the nuclei | `shapes['ssaft_cell_boundaries_2d']` (and the 3D pair), `tables['ssaft_cells']`, `ssaft_cells.h5ad` | minutes |
 
@@ -105,10 +105,6 @@ drawing into, and travels with `map.column`.
   threshold that was too high, waste the whole run and are obvious here and nowhere else.
 - `annotation.png` -- the annotated anchors by cell type. The skill asks for it once the annotation
   finishes, since `annotate` is not run by `run_stage.py`.
-- `celltype/<name>.png` -- one wide figure per cell type: that type alone on the map in its own
-  colour, the field of its marker genes, and those markers' expression across every cell type. The
-  third panel is the check the first two cannot make -- whether the markers are specific to the type
-  at all.
 
 A cell type's markers come from `annotation_out/celltype_markers.yaml`, which is a **tree**: an
 entry holds its marker tiers (`defining` / `required` / `supporting`, list-valued) and its child cell

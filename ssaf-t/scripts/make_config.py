@@ -9,7 +9,8 @@ Standard library only: run it with any python3.
     make_config.py --modules [--species mouse]
 
 --questions   the question rounds to put to the user, already resolved against this dataset: the
-              inapplicable ones dropped, the already-answered ones dropped, and OPTION 1 OF EVERY
+              ones with no meaning in this configuration dropped, the ones ALREADY PUT TO THE USER
+              (answers.json '_asked') dropped, EVERY OTHER QUESTION ASKED, and OPTION 1 OF EVERY
               QUESTION READ OUT OF THE CONFIGURATION THAT WOULD ACTUALLY RUN. questions.json holds
               no defaults of its own for exactly this reason -- there is no second copy of a value
               to fall out of step with platform_defaults.json.
@@ -95,8 +96,8 @@ def build(inspect: dict, answers: dict) -> dict:
     for s in SECTIONS:
         base = merge(DEFAULTS["common"].get(s, {}), P.get(s, {}))
         # A section may write its defaults per dimension, under "2" / "3" keys alongside the ones
-        # that do not vary (downsample does for every platform; xenium's tile does, because its one
-        # verified 3D run is tiled and its 2D runs are not).
+        # that do not vary. Only `stages` and `downsample` do; tiling does not, and is off by
+        # default in both dimensions.
         if any(k.isdigit() for k in base):
             base = merge({k: v for k, v in base.items() if not k.isdigit()},
                          base.get(str(dim)) or base.get(str(P["default_dimension"])) or {})
@@ -170,8 +171,19 @@ def validate(cfg: dict, inspect: dict) -> list[str]:
         errs.append("species / organ: the annotation needs a tissue")
     if cfg["dimension"] not in DEFAULTS["platforms"][cfg["platform"]]["dimensions"]:
         errs.append(f"dimension: {cfg['platform']} cannot run in {cfg['dimension']}D")
-    if cfg["dimension"] == 3 and "zstack" in cfg["stages"] and not cfg["zstack"].get("source"):
-        errs.append("zstack.source: a 3D run needs the morphology z-stack")
+    if cfg["dimension"] == 3 and "zstack" in cfg["stages"]:
+        # 3D is the default on every transcript platform, so this is the check that stops a run
+        # the dataset cannot support. A platform default source ("morphology.ome.tif") is a
+        # filename the loader resolves against the dataset, not evidence the file is there --
+        # inspect's `zstack` flag is. A path the user typed is trusted even when inspect found
+        # nothing, which is how CosMx (whose flat-file export ships no stack) runs in 3D.
+        src = cfg["zstack"].get("source")
+        if not src:
+            errs.append("zstack.source: a 3D run needs the morphology z-stack")
+        elif not inspect.get("zstack") and not Path(src).expanduser().is_file():
+            errs.append(f"zstack.source: no morphology z-stack was found in this dataset and "
+                        f"{src!r} is not a file, so it cannot run in 3D -- choose 2D, or give the "
+                        f"path to a stack")
     seg = cfg["segment"]
     if seg.get("nuclei_source") not in NUCLEI_SOURCES:
         errs.append(f"segment.nuclei_source: {seg.get('nuclei_source')!r} is not one of "
@@ -257,18 +269,25 @@ def _scale(default, factor):
 
 def resolve_questions(inspect: dict, answers: dict, phase: str = "setup") -> dict:
     cfg = build(inspect, answers)
-    answered = set(answers) | {f"{s}.{k}" for s in SECTIONS for k in (answers.get(s) or {})}
     base = DEFAULTS["docs_base"]
     out: dict[int, list] = {}
+    # EVERY question is put to the user. What ends the loop is having ASKED a question, not having a
+    # value for it: `_asked` lists the keys already put to them, and only those are dropped. An
+    # answer that arrived any other way -- stated in the request, read off the dataset, carried by a
+    # platform default -- becomes option 1 of the question, which is still asked. Suppressing those
+    # is what used to make a run settle a frame or a tissue the user never saw a question about, and
+    # a value nobody was shown is a value nobody agreed to.
+    asked = set(answers.get("_asked") or [])
 
     for q in QUESTIONS["questions"]:
         key = q["key"]
         if q.get("phase", "setup") != phase:
             continue
-        # A question is answered by its own key, or by every key in 'answered_by' where its answer is
-        # written under different names than the question is keyed by.
-        by = q.get("answered_by")
-        if (all(k in answered for k in by) if by else key in answered) or not applies(q, cfg):
+        # `applies` is the one remaining reason a question does not appear, and it is not a skip:
+        # ask_when encodes the questions that have no meaning in this configuration -- the 2D/3D
+        # frame on a platform that only does 2D, the 3D watershed's seed plane in a 2D run, a size
+        # cap in the unit of the other dimension, segmentation parameters when segmentation is off.
+        if key in asked or not applies(q, cfg):
             continue
         default, is_cfg_key = dig(cfg, key)
         item = {"key": key, "header": q["header"], "title": q["title"],

@@ -14,7 +14,8 @@
   "sets": "extra keys an option writes besides 'key', as {path: value}",
   "runtime": "present when the options cannot be written here because they come from the dataset, the host or a lookup. Its text says where they come from; 'alternatives' is then absent or partial.",
   "phase": "'setup' (the default) is asked before anything runs. 'after-annotation' cannot be: its options are the annotation's own labels, which do not exist until the annotation has finished.",
-  "answered_by": "the answer keys that satisfy this question, when they are not its own 'key'. The tissue question is keyed species_organ but its answer is written as species + organ, so without this it is asked again after it has been answered."
+  "answered_by": "the answer keys this question's answer is written under, when they are not its own 'key': the tissue question is keyed species_organ and writes species + organ. It does NOT stop the question being asked -- only answers.json '_asked' does, and that is keyed by 'key'.",
+  "_asked": "answers.json carries a '_asked' list of question keys already put to the user. Append a question's 'key' to it when you ask it, whatever the user answered. It is the only thing that retires a question, so every question is asked exactly once and none is settled behind the user's back; a value that came from the request, the dataset or a platform default is option 1, not a reason to stay silent."
  },
  "questions": [
   {
@@ -26,14 +27,14 @@
     "regime": "transcript"
    },
    "doc": "zstack",
-   "default_label": "2D",
-   "default_why": "one tissue mask and one map plane; the molecules' z is ignored",
-   "runtime": "Option 1 is the platform default (2D). The 3D option's description must say whether a z-stack was actually found, from inspect.json 'zstack' (a bool), 'files.zstack' (the path) and 'hints.planes'. For CosMx, say that the flat-file export ships no stack, so 3D needs a path to one.",
+   "default_label": "3D",
+   "default_why": "anchors are sampled on every plane of the stack, and the vector field and the map are volumes",
+   "runtime": "Option 1 is the platform default, which is 3D on every transcript platform. Its description must say whether a z-stack was actually found, from inspect.json 'zstack' (a bool), 'files.zstack' (the path) and 'hints.planes' -- a 3D run cannot start without one. When no stack was found, present 2D as option 1 instead and say why in one line: 3D needs a stack this dataset does not ship, and the user can still pick it through Other by giving a path. For CosMx the flat-file export never ships one, so 3D always needs a path.",
    "alternatives": [
     {
-     "value": 3,
-     "label": "3D",
-     "why": "anchors are sampled on every plane of the stack, and the vector field and the map are volumes"
+     "value": 2,
+     "label": "2D",
+     "why": "one tissue mask and one map plane; the molecules' z is ignored"
     }
    ],
    "phase": "setup"
@@ -122,7 +123,7 @@
     "false": "No tiling"
    },
    "default_why": "the platform default for this dimension",
-   "runtime": "Two options, and which one is the default follows this dimension's platform default -- not tiled in 2D, tiled in 3D, which is what both verified 3D runs did. Write them as 'No tiling' (tile.enabled false) and 'Tile, {tile_size} per side' ({tile_size_unit} from platform_defaults), and say that tiling trades a longer tile stage for a downsample that never holds the whole section in memory.",
+   "runtime": "Two options. The default is NOT tiling, in both 2D and 3D: that is what platform_defaults says (tile.enabled false, with no per-dimension override) and what the verified 3D run did. Write them as 'No tiling' (tile.enabled false) and 'Tile, {tile_size} per side' ({tile_size_unit} from platform_defaults), and say that tiling trades a longer tile stage for a downsample that never holds the whole section in memory.",
    "phase": "tile"
   },
   {
@@ -130,7 +131,7 @@
    "header": "Input",
    "title": "platform-specific, one question",
    "round": 2,
-   "runtime": "Exactly one question, chosen by platform, and skipped when inspect.json already settled it. Visium HD -> load.fullres_image_file: one option per 'files.fullres_image_candidates', plus 'Space Ranger images only' (a lower-resolution tissue mask). CosMx -> load.px_um: 0.12028 for current instruments, 0.18 for earlier ones; then, when n_fov > 1, load.fovs: all FOVs (one run each) or the first three as a trial. MERSCOPE -> zstack.stain and image.channel: DAPI, or PolyT, which covers cytoplasm and usually gives a fuller tissue mask; options from 'hints.stains'. Any 3D run -> zstack.source and zstack.z_step: the stack that was found, with its plane spacing (Xenium reads it from the OME metadata, MERSCOPE is 1.5 um). CosMx has no default here -- the user gives the path and the spacing through Other.",
+   "runtime": "Exactly one question, chosen by platform. Ask it even when inspect.json already settled the value -- that value is then option 1. Visium HD -> load.fullres_image_file: one option per 'files.fullres_image_candidates', plus 'Space Ranger images only' (a lower-resolution tissue mask). CosMx -> load.px_um: 0.12028 for current instruments, 0.18 for earlier ones; then, when n_fov > 1, load.fovs: all FOVs (one run each) or the first three as a trial. MERSCOPE -> zstack.stain and image.channel: DAPI, or PolyT, which covers cytoplasm and usually gives a fuller tissue mask; options from 'hints.stains'. Any 3D run -> zstack.source and zstack.z_step: the stack that was found, with its plane spacing (Xenium reads it from the OME metadata, MERSCOPE is 1.5 um). CosMx has no default here -- the user gives the path and the spacing through Other.",
    "phase": "setup"
   },
   {

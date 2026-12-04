@@ -66,7 +66,7 @@
     "xenium": {
       "regime": "transcript",
       "dimensions": [2, 3],
-      "default_dimension": 2,
+      "default_dimension": 3,
       "stages": {
         "2": ["load", "tile", "downsample", "cluster", "annotate", "map", "filter", "segment"],
         "3": ["load", "zstack", "tile", "downsample", "cluster", "annotate", "map", "filter", "segment"]
@@ -88,7 +88,7 @@
     "merscope": {
       "regime": "transcript",
       "dimensions": [2, 3],
-      "default_dimension": 2,
+      "default_dimension": 3,
       "stages": {
         "2": ["load", "tile", "downsample", "cluster", "annotate", "map", "filter", "segment"],
         "3": ["load", "zstack", "tile", "downsample", "cluster", "annotate", "map", "filter", "segment"]
@@ -110,7 +110,7 @@
       "experimental": true,
       "per_fov": true,
       "dimensions": [2, 3],
-      "default_dimension": 2,
+      "default_dimension": 3,
       "stages": {
         "2": ["load", "downsample", "cluster", "annotate", "map", "filter", "segment"],
         "3": ["load", "zstack", "downsample", "cluster", "annotate", "map", "filter", "segment"]
