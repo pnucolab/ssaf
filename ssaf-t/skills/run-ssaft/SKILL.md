@@ -25,9 +25,13 @@ the prompts you pass to other sessions stay in English.
 - **The interactive phase is the exception**, and only it. Once the annotation has finalized the
   judges are done, so a refinement spawns nothing further -- there you do spawn `annotate-lead`
   yourself, in the foreground, one refinement at a time ("Refining the annotation" below).
-- You do not install anything. `bootstrap.py` already did that before you were invoked -- see the
-  `GUIDE.md` beside it. If something is missing, run `bootstrap.py --check` and report what
-  it says.
+- You do not install anything **by hand**. `bootstrap.py` already did that before you were invoked
+  -- see the `GUIDE.md` beside it. If something is missing, run `bootstrap.py --check` and report
+  what it says. Running `bootstrap.py` itself -- `--check`, `--repair` -- is never "by hand": it is
+  the installer, and it is how you fix an environment problem. What the rule forbids is you choosing
+  package versions yourself, with `pip install` or `uv pip install`. SSAF-T is meant to run from one
+  pasted prompt, so a repair the installer can do is a repair you do, now, not a command you hand
+  the user to paste.
 - Do not edit the SSAF-T source, the CeLLMan files or the user's raw data. Do not delete anything a
   previous run produced without asking.
 - Do not change a value the user chose. If a stage fails because of one, explain it and ask.
@@ -88,12 +92,25 @@ The loop, until `rounds` comes back empty:
    next. Answering 3D adds the z-stack and seed-rule questions and moves the anchor default from 5 to
    10; switching segmentation off removes the seed-rule question altogether.
 
-**Two phases.** `--phase setup` (the default) is everything askable before anything runs. `--phase
-after-annotation` is the handful whose options are the annotation's **own labels** and therefore do
-not exist yet -- today that is `segment.exclude_celltypes`. Ask those in step 4 below, right after you
-have shown the user the label counts, and only then continue to map / filter / segment. This is the
-one exception to asking everything up front, and it exists because the alternative is asking the user
-to name a cell type from a vocabulary they have not seen.
+**One phase per stage.** `--phase` names a stage -- `setup`, `tile`, `downsample`, `cluster`,
+`annotate`, `filter`, `segment` -- and you run the loop above once per stage, **immediately before
+that stage runs**, not all of it at the start.
+
+The reason is that these answers are not independent of the run. Anchor count and mask threshold are
+decided far better with the staining image and the tissue in view than from a path; `cluster
+.resolution` is a guess before the anchor figure exists and a judgement after it; and
+`segment.exclude_celltypes` asks the user to name a cell type, which is impossible before the
+annotation has produced the vocabulary. Asking everything up front makes the user answer the last
+question of the run at the moment they know the least about it.
+
+`setup` is the exception and holds what genuinely cannot wait: the environment, the output
+directory, the 2D/3D frame, the input, and the tissue. The tissue looks like an annotation question
+and is not -- `select_gene_panel` reads species and organ during `downsample`, and the clustered
+h5ad is named after them.
+
+`answers.json` accumulates across the whole run, so rebuilding `run.json` after each stage's answers
+is deterministic: every earlier answer is still there, and the stages that have not been asked about
+yet keep their platform defaults until they are.
 
 Rendering one question:
 
@@ -109,10 +126,15 @@ Rendering one question:
   option the resolver did return**, because that one carries the real default.
 - A question `inspect.json` has already settled is skipped, not asked with a single option.
 
-When `rounds` is empty: `make_config.py --inspect ... --answers ... --out RUN/run.json`. Exit 2 means
-the answers are not yet runnable -- show the reasons, ask only the questions that fix them, rebuild.
-Then show the printed summary table and ask one last question: **Start** (Recommended) / **Change
-something**. Nothing but `inspect.json`, `answers.json` and `run.json` is written before Start.
+When a stage's `rounds` comes back empty: `make_config.py --inspect ... --answers ... --out
+RUN/run.json`. Exit 2 means the answers are not yet runnable -- show the reasons, ask only the
+questions that fix them, rebuild. Do this after every stage's questions, not only the first: it is
+what carries the new answers into the configuration the next stage reads.
+
+After the `setup` round specifically, show the printed summary table and ask one last question:
+**Start** (Recommended) / **Change something**. Nothing but `inspect.json`, `answers.json` and
+`run.json` is written before Start. Later stages need no such confirmation -- the user has just
+answered their questions, and the answer was the confirmation.
 
 ## Workflow
 
@@ -127,14 +149,33 @@ something**. Nothing but `inspect.json`, `answers.json` and `run.json` is writte
 3. `python3 $BOOTSTRAP --check --json`. It names the environment, whether the GPU stack
    is present, and the SSAF-T and CeLLMan checkouts. If it fails, report its one `fix` line and stop.
 
-### 2. Ask
+### 2. Ask what has to be settled first
 
-As **Asking the questions** above, then Start.
+The `setup` round of **Asking the questions** above, then Start. That is the environment, the output
+directory, the 2D/3D frame, the input and the tissue -- and nothing else. Do not ask about anchors,
+clustering or segmentation here; those questions belong to their own stages and are asked in step 3.
 
-### 3. Run up to the annotation
+### 3. Run up to the annotation, one stage at a time
 
-`$PY $SCRIPTS/run_stage.py --config RUN/run.json --next`, with Bash `run_in_background`. It runs
-every pending stage up to `annotate`, then exits.
+`$PY $SCRIPTS/run_stage.py --config RUN/run.json --plan` prints `stages` (the whole ordered list
+for this run) and `status` (per unit, what each one is). Walk the stages that are not yet `done`, in
+the order `stages` gives, and for each:
+
+1. `make_config.py --questions --inspect RUN/inspect.json --answers RUN/answers.json --phase <stage>`.
+   Empty `rounds` -- `load` and `zstack` have no questions -- means go straight to running it.
+2. Otherwise ask them as **Asking the questions** describes, write the answers into
+   `answers.json`, and rebuild `run.json` with `--out`. The user answers with the previous stage's
+   result in front of them, which is the whole reason the questions are here and not at the start:
+   `downsample`'s anchor count is a far better decision next to the staining image, and
+   `cluster.resolution` is a guess until `plots/anchors.png` exists.
+3. `$PY $SCRIPTS/run_stage.py --config RUN/run.json --stages <stage>`, with Bash
+   `run_in_background`.
+4. Report it as below, then move to the next stage.
+
+`--next` runs every pending stage up to `annotate` without stopping. Use it only when the remaining
+stages have no questions left to ask -- resuming a run whose answers are all in `answers.json`
+already, or a batch -- never as the normal path, because it runs straight past the points where the
+user was supposed to be asked something.
 
 While it runs:
 
@@ -153,6 +194,13 @@ While it runs:
   [references/stages.md](references/stages.md#failures). Fix what is not a user decision -- a
   directory this same run left half-written, for instance, after telling the user -- and otherwise
   explain and ask. Re-run with `--stages <stage>`, then `--next`.
+- **A stage that dies inside scanpy, scipy, sklearn, numpy or numba** -- an `AttributeError` or
+  `TypeError` from library code rather than from a value the user chose -- is an environment
+  problem, not a data problem. Run `python3 $BOOTSTRAP --repair`, which puts any package that
+  drifted from the verified lock back to the lock's version in seconds, then re-run the stage. Do
+  this yourself and report it; it is not a decision the user has to make. Do not conclude from a
+  traceback that the pinned versions are at fault -- the traceback names the package that raised,
+  not the one that drifted, and `--check` is what tells them apart.
 
 ### 4. Annotation, in a separate caller session
 
@@ -249,13 +297,16 @@ every later round impossible.
 
 ### 5. Map, filter, nuclei, segment
 
-Before restarting the stages, ask the `after-annotation` questions:
-`make_config.py --questions --phase after-annotation --inspect RUN/inspect.json --answers
-RUN/answers.json`. Render them exactly as in step 2, write the answers back, and rebuild `run.json`.
-Skip this only if it returns no rounds.
+Carry on exactly as in step 3, one stage at a time: `--plan` for what is left, then for each of
+`map`, `filter`, `nuclei` and `segment`, ask that stage's questions
+(`make_config.py --questions --phase <stage> ...`), write the answers back, rebuild `run.json`, and
+run `--stages <stage>` in the background. Mapping is the longest stage on a large or 3D section --
+hours.
 
-Then `run_stage.py --next` again, in the background, monitored as in step 3. Mapping is the longest
-stage on a large or 3D section -- hours.
+`filter` and `segment` are where asking late pays for itself. `filter.show_unknown` is a decision
+about labels the user has now seen; `segment.exclude_celltypes` asks them to name cell types, which
+was impossible before the annotation produced the vocabulary -- its options are the annotation's own
+labels. Show the label counts before asking, not after.
 
 A `nuclei` stage appears here when the user chose to segment nuclei rather than use the platform's
 own: it builds a separate environment for that segmenter, runs it on the morphology image, and writes

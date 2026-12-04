@@ -150,6 +150,20 @@ Read `status.py` -> `failed[].error` and `log_tail` first.
 | the caller ended with no outputs (`fix annotate`) | the CeLLMan run stopped: a hard-stop input check, no module for the tissue, a tool permission | show `caller_result` and the end of `cellman/caller.jsonl`. Relaunch only once the cause is fixed. |
 | `ssaft X does not satisfy run.json ssaft_requires` | the environment moved under the skill | `bootstrap.py` to update it, then re-run the stage |
 | `ModuleNotFoundError` for `ssaft` or `spatialdata_io` | the wrong interpreter | `bootstrap.py --check --json`; fix `python` in `run.json` |
+| `AttributeError` / `TypeError` raised **inside** scanpy, scipy, sklearn, numpy or numba -- e.g. `'csr_array' object has no attribute 'getnnz'` in `sc.pp.neighbors` | the environment drifted from the verified lock. A CPU-only install resolves freely, so it can land on versions nobody has run together | **repair it and re-run the stage, without asking**: `python3 $BOOTSTRAP --repair`, then re-run. It puts only the drifted packages back to the lock and takes seconds. Tell the user which packages moved and that you fixed it. |
+
+### When a stage dies inside a library, suspect the environment first
+
+This is the one failure class where the obvious reading is wrong, and it has misled two separate
+sessions already. The traceback names the package that *raised* -- scanpy -- and the versions of
+scanpy and scipy in such a report will match `requirements-lock.txt`, because most packages do. It
+is tempting to conclude that the lock itself is broken. It is not: the packages that matter are the
+ones that **differ**, and a traceback cannot show you those.
+
+Do not diagnose by checking two packages by hand. `bootstrap.py --check` compares every CPU-able
+lock pin against what is installed and prints the ones that drifted; that list is the diagnosis.
+`--repair` then fixes exactly those. Neither is "installing packages by hand" -- both are the
+installer doing its job, which is what the rule in SKILL.md exists to route you to.
 
 ## What a change invalidates
 

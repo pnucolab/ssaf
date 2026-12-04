@@ -397,10 +397,69 @@ def verify(venv: Path, src: Path, gpu: bool) -> dict:
         raise Fail("CeLLMan's helper.py does not run in this environment",
                    f"check it by hand: {py} {helper} --help")
 
+    # Imports are not enough. An environment can import everything and still be a combination
+    # nobody has run: the failure that prompted this check imported cleanly and died in
+    # sc.pp.neighbors, and two separate sessions then blamed the two packages that DID match the
+    # lock, because nothing told them which ones did not. So name the drift.
+    drift = version_drift(py, src)
+    if drift:
+        rep["version_drift"] = {k: list(v) for k, v in drift.items()}
+        say(f"[5/5] {len(drift)} package(s) differ from the verified lock:")
+        for name, (got, want) in sorted(drift.items())[:12]:
+            say(f"        {name:22s} installed {got:14s} lock {want}")
+        if len(drift) > 12:
+            say(f"        ... and {len(drift) - 12} more")
+
     say(f"[5/5] verified -- ssaft {rep.get('ssaft')}, C extension ok, helper.py ok"
         + (f", torch {rep.get('torch')} + rapids_singlecell {rep.get('rapids_singlecell')}"
            if gpu else ""))
     return rep
+
+
+def repair_env(py: Path, src: Path, log: Path) -> dict:
+    """Put every drifted package back to the lock's version.
+
+    This is the framework repairing itself, and it exists because the alternative is a user being
+    handed `uv pip install` to paste. It installs only the packages that actually drifted, so it is
+    seconds rather than a full rebuild, and it never touches the compiled extension."""
+    drift = version_drift(py, src)
+    if not drift:
+        return {}
+    uv = shutil.which("uv")
+    pins = [f"{n}=={want}" for n, (_got, want) in sorted(drift.items())]
+    say(f"repairing {len(pins)} package(s) to the verified lock: "
+        + ", ".join(pins[:6]) + (" ..." if len(pins) > 6 else ""))
+    run([uv, "pip", "install", "--python", py, *pins], log)
+    left = version_drift(py, src)
+    if left:
+        raise Fail(f"{len(left)} package(s) still differ from the lock after the repair: "
+                   + ", ".join(f"{n} {g} != {w}" for n, (g, w) in sorted(left.items())[:6]),
+                   "re-run this script without --repair to rebuild the environment")
+    say(f"repaired -- {len(pins)} package(s) now match the lock")
+    return {n: want for n, (_g, want) in drift.items()}
+
+
+def version_drift(py: Path, src: Path) -> dict:
+    """{package: (installed, locked)} for every CPU-able lock pin that is not what is installed."""
+    pins = {l.split("==", 1)[0].strip().lower(): l.split("==", 1)[1].strip() for l in lock_pins(src)}
+    if not pins:
+        return {}
+    code = ("import importlib.metadata as m, json, sys\n"
+            "out = {}\n"
+            "for n in sys.argv[1:]:\n"
+            "    try: out[n] = m.version(n)\n"
+            "    except Exception: out[n] = None\n"
+            "print(json.dumps(out))")
+    r = run([py, "-c", code, *pins])
+    if r.returncode != 0 or not r.stdout.strip():
+        return {}
+    try:
+        got = json.loads(r.stdout.strip().splitlines()[-1])
+    except Exception:                                             # noqa: BLE001
+        return {}
+    # A package the lock names but this platform never installed is not drift -- only a different
+    # version of one that IS installed is.
+    return {n: (v, pins[n]) for n, v in got.items() if v and v != pins[n]}
 
 
 # -------------------------------------------------------------------------------------------- main
@@ -450,6 +509,10 @@ def main():
     ap.add_argument("--ssaft-source", default=SSAFT_GIT, help="a local SSAF-T checkout or a git URL")
     ap.add_argument("--copy", action="store_true", help="copy the skills instead of symlinking them")
     ap.add_argument("--check", action="store_true", help="verify an existing install, change nothing")
+    ap.add_argument("--repair", action="store_true",
+                    help="put any package that drifted from the verified lock back to the lock's "
+                         "version, and change nothing else. This is what to run when a stage dies "
+                         "inside scanpy, scipy, sklearn or numpy")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
 
@@ -474,6 +537,22 @@ def main():
 
     record = prefix / "install.json"
     try:
+        if a.repair:
+            if not (venv / "bin" / "python").exists():
+                raise Fail(f"no environment at {venv}", "run this script without --repair")
+            if record.exists():
+                src = Path(json.loads(record.read_text())["source"])
+            fixed = repair_env(venv / "bin" / "python", src, log)
+            rep = verify(venv / "bin" / "python", src, gpu)
+            if a.json:
+                print(json.dumps({"ok": True, "repaired": fixed, "report": rep}, indent=1))
+            elif not fixed:
+                print("\nNOTHING TO REPAIR  every package already matches the verified lock\n",
+                      flush=True)
+            else:
+                print(f"\nREPAIRED  {len(fixed)} package(s) put back to the lock; re-run the stage "
+                      f"that failed\n", flush=True)
+            return
         if a.check:
             if not (venv / "bin" / "python").exists():
                 raise Fail(f"no environment at {venv}", "run this script without --check")
@@ -482,6 +561,10 @@ def main():
             if record.exists():
                 src = Path(json.loads(record.read_text())["source"])
             rep = verify(venv, src, gpu)
+            if rep.get("version_drift"):
+                raise Fail(f"{len(rep['version_drift'])} package(s) differ from the verified lock "
+                           f"(listed above); clustering and mapping are only tested at those versions",
+                           f"run: python3 {Path(__file__).resolve()} --repair")
             info = json.loads(record.read_text()) if record.exists() else {}
             if a.json:
                 print(json.dumps({"ok": True, "source": str(src), "report": rep,

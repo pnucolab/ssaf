@@ -1,5 +1,5 @@
 {
- "_comment": "WHICH parameters the user is asked, and what the alternatives are. No default is written here: make_config.py reads it from platform_defaults.json and injects it as option 1, so an option set cannot drift from the value the pipeline will actually use. A parameter the project has standardised on gets no entry at all -- a question that does not exist cannot go stale, which is how 'epanechnikov' survived for weeks as a user-visible choice after the project had retired it.",
+ "_comment": "WHICH parameters the user is asked, and what the alternatives are. No default is written here: make_config.py reads it from platform_defaults.json and injects it as option 1, so an option set cannot drift from the value the pipeline will actually use. A parameter the project has standardised on gets no entry at all -- a question that does not exist cannot go stale, which is how 'epanechnikov' survived for weeks as a user-visible choice after the project had retired it.  'phase' is the STAGE whose questions these are: they are put to the user immediately before that stage runs, not all at the start.",
  "_schema": {
   "key": "dotted path into run.json; make_config.py reads this parameter's default from platform_defaults.json",
   "header": "AskUserQuestion header, at most 12 characters",
@@ -35,7 +35,8 @@
      "label": "3D",
      "why": "anchors are sampled on every plane of the stack, and the vector field and the map are volumes"
     }
-   ]
+   ],
+   "phase": "setup"
   },
   {
    "key": "species_organ",
@@ -47,7 +48,8 @@
    "answered_by": [
     "species",
     "organ"
-   ]
+   ],
+   "phase": "setup"
   },
   {
    "key": "python",
@@ -55,7 +57,8 @@
    "title": "Which Python environment should the pipeline run in?",
    "round": 1,
    "doc": "installation",
-   "runtime": "Option 1 is the environment bootstrap.py built, read from <prefix>/install.json. Offer an existing interpreter only when `bootstrap.py --check --python PY` reports it complete."
+   "runtime": "Option 1 is the environment bootstrap.py built, read from <prefix>/install.json. Offer an existing interpreter only when `bootstrap.py --check --python PY` reports it complete.",
+   "phase": "setup"
   },
   {
    "key": "gpu_device",
@@ -70,7 +73,8 @@
      "label": "CPU only",
      "why": "no GPU is used; full datasets are impractically slow this way"
     }
-   ]
+   ],
+   "phase": "setup"
   },
   {
    "key": "run_dir",
@@ -78,7 +82,8 @@
    "title": "Where should the run directory go?",
    "round": 2,
    "doc": "outputs",
-   "runtime": "Option 1 is '{cwd}/ssaft_runs/{dataset directory name}', option 2 '{dataset parent}/ssaft_{name}'. Both descriptions carry the space needed, measured: Xenium 2D 2.3 GB, Visium HD 43 GB (the zarr copy of the bins and the full-resolution H&E dominate), Xenium 3D about 60 GB (z-stack and tiles)."
+   "runtime": "Option 1 is '{cwd}/ssaft_runs/{dataset directory name}', option 2 '{dataset parent}/ssaft_{name}'. Both descriptions carry the space needed, measured: Xenium 2D 2.3 GB, Visium HD 43 GB (the zarr copy of the bins and the full-resolution H&E dominate), Xenium 3D about 60 GB (z-stack and tiles).",
+   "phase": "setup"
   },
   {
    "key": "condition",
@@ -97,7 +102,8 @@
       "annotate.disease": "<the disease the user typed>"
      }
     }
-   ]
+   ],
+   "phase": "setup"
   },
   {
    "key": "tile.enabled",
@@ -116,14 +122,16 @@
     "false": "No tiling"
    },
    "default_why": "the platform default for this dimension",
-   "runtime": "Two options, and which one is the default follows this dimension's platform default -- not tiled in 2D, tiled in 3D, which is what both verified 3D runs did. Write them as 'No tiling' (tile.enabled false) and 'Tile, {tile_size} per side' ({tile_size_unit} from platform_defaults), and say that tiling trades a longer tile stage for a downsample that never holds the whole section in memory."
+   "runtime": "Two options, and which one is the default follows this dimension's platform default -- not tiled in 2D, tiled in 3D, which is what both verified 3D runs did. Write them as 'No tiling' (tile.enabled false) and 'Tile, {tile_size} per side' ({tile_size_unit} from platform_defaults), and say that tiling trades a longer tile stage for a downsample that never holds the whole section in memory.",
+   "phase": "tile"
   },
   {
    "key": "platform_input",
    "header": "Input",
    "title": "platform-specific, one question",
    "round": 2,
-   "runtime": "Exactly one question, chosen by platform, and skipped when inspect.json already settled it. Visium HD -> load.fullres_image_file: one option per 'files.fullres_image_candidates', plus 'Space Ranger images only' (a lower-resolution tissue mask). CosMx -> load.px_um: 0.12028 for current instruments, 0.18 for earlier ones; then, when n_fov > 1, load.fovs: all FOVs (one run each) or the first three as a trial. MERSCOPE -> zstack.stain and image.channel: DAPI, or PolyT, which covers cytoplasm and usually gives a fuller tissue mask; options from 'hints.stains'. Any 3D run -> zstack.source and zstack.z_step: the stack that was found, with its plane spacing (Xenium reads it from the OME metadata, MERSCOPE is 1.5 um). CosMx has no default here -- the user gives the path and the spacing through Other."
+   "runtime": "Exactly one question, chosen by platform, and skipped when inspect.json already settled it. Visium HD -> load.fullres_image_file: one option per 'files.fullres_image_candidates', plus 'Space Ranger images only' (a lower-resolution tissue mask). CosMx -> load.px_um: 0.12028 for current instruments, 0.18 for earlier ones; then, when n_fov > 1, load.fovs: all FOVs (one run each) or the first three as a trial. MERSCOPE -> zstack.stain and image.channel: DAPI, or PolyT, which covers cytoplasm and usually gives a fuller tissue mask; options from 'hints.stains'. Any 3D run -> zstack.source and zstack.z_step: the stack that was found, with its plane spacing (Xenium reads it from the OME metadata, MERSCOPE is 1.5 um). CosMx has no default here -- the user gives the path and the spacing through Other.",
+   "phase": "setup"
   },
   {
    "key": "downsample.n_samples",
@@ -145,7 +153,8 @@
      "factor": 0.5,
      "why": "faster, and enough on a dense section"
     }
-   ]
+   ],
+   "phase": "downsample"
   },
   {
    "key": "downsample.otsu_mult",
@@ -170,7 +179,8 @@
      "value": 1.0,
      "why": "Otsu as computed, when the platform default lowers it"
     }
-   ]
+   ],
+   "phase": "downsample"
   },
   {
    "key": "image.revert_image",
@@ -189,7 +199,8 @@
      "label": "Dark tissue on a bright background",
      "why": "H&E and other brightfield stains"
     }
-   ]
+   ],
+   "phase": "downsample"
   },
   {
    "key": "downsample.n_samples_per_block",
@@ -211,7 +222,8 @@
      "factor": 0.6,
      "why": "faster"
     }
-   ]
+   ],
+   "phase": "downsample"
   },
   {
    "key": "vf.bandwidth_um",
@@ -233,7 +245,8 @@
      "factor": 0.6,
      "why": "a sharper field, which holds small structures apart but needs the counts to support it"
     }
-   ]
+   ],
+   "phase": "downsample"
   },
   {
    "key": "panel.hvg_n",
@@ -254,7 +267,8 @@
      "value": 8000,
      "why": "more genes, for a tissue whose cell types the markers cover thinly"
     }
-   ]
+   ],
+   "phase": "downsample"
   },
   {
    "key": "cluster.resolution",
@@ -272,7 +286,8 @@
      "value": 2.0,
      "why": "more clusters. The annotation splits a mixed cluster by itself, so this mostly buys a longer annotation rather than more detail"
     }
-   ]
+   ],
+   "phase": "cluster"
   },
   {
    "key": "cluster.n_neighbors",
@@ -286,7 +301,8 @@
      "value": 30,
      "why": "a smoother graph. It can erase a rare population outright by merging it into its neighbour, so prefer the default unless the clustering is visibly fragmented"
     }
-   ]
+   ],
+   "phase": "cluster"
   },
   {
    "key": "filter.norm_f",
@@ -304,7 +320,8 @@
      "value": 0.15,
      "why": "keeps more sparse tissue, at the cost of more spill between types"
     }
-   ]
+   ],
+   "phase": "filter"
   },
   {
    "key": "annotate.reference_h5ad",
@@ -324,7 +341,8 @@
       "annotate.reference_column": "<the column the user named>"
      }
     }
-   ]
+   ],
+   "phase": "annotate"
   },
   {
    "key": "annotate.replicates",
@@ -340,7 +358,8 @@
      "label": "Single judgement",
      "why": "one judgment. Cheaper, and not reproducible: a borderline cell type becomes a coin flip with nothing recording that it was one"
     }
-   ]
+   ],
+   "phase": "annotate"
   },
   {
    "key": "filter.show_unknown",
@@ -356,7 +375,8 @@
      "label": "Remove them from the map",
      "why": "a cleaner figure that hides where the evidence ran out"
     }
-   ]
+   ],
+   "phase": "filter"
   },
   {
    "key": "segment.nuclei_source",
@@ -386,7 +406,8 @@
      "label": "Map only, no cells",
      "why": "stop at the cell-type map. The map is the result on its own, and cells can be cut later from the same store without re-running anything before it"
     }
-   ]
+   ],
+   "phase": "segment"
   },
   {
    "key": "segment.seed_rule",
@@ -408,14 +429,15 @@
      "value": "all",
      "why": "every plane seeds independently, which can split one nucleus across types"
     }
-   ]
+   ],
+   "phase": "segment"
   },
   {
    "key": "segment.exclude_celltypes",
    "header": "Whole bodies",
    "title": "Any cell type that should be left whole instead of cut into cells?",
    "round": 1,
-   "phase": "after-annotation",
+   "phase": "segment",
    "ask_when": {
     "segment": true
    },
@@ -451,7 +473,8 @@
      "label": "No cap",
      "why": "what every verified run did. The watershed is still bounded by the cell-type map and by the neighbouring nuclei, so a cap only matters where a cell has room to run"
     }
-   ]
+   ],
+   "phase": "segment"
   },
   {
    "key": "segment.max_volume_um3",
@@ -471,7 +494,8 @@
      "label": "No cap",
      "why": "what every verified run did. The watershed is still bounded by the cell-type map and by the neighbouring nuclei, so a cap only matters where a cell has room to run"
     }
-   ]
+   ],
+   "phase": "segment"
   }
  ]
 }

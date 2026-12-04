@@ -4,7 +4,7 @@
 Standard library only: run it with any python3.
 
     make_config.py --questions --inspect inspect.json [--answers answers.json]
-                   [--phase setup|after-annotation]
+                   [--phase setup|tile|downsample|cluster|annotate|filter|segment]
     make_config.py --inspect inspect.json --answers answers.json --out RUN_DIR/run.json
     make_config.py --modules [--species mouse]
 
@@ -13,8 +13,11 @@ Standard library only: run it with any python3.
               QUESTION READ OUT OF THE CONFIGURATION THAT WOULD ACTUALLY RUN. questions.json holds
               no defaults of its own for exactly this reason -- there is no second copy of a value
               to fall out of step with platform_defaults.json.
-              --phase after-annotation returns the questions that CANNOT be asked up front, because
-              their options are the annotation's own labels.
+              --phase names the STAGE: each stage's questions are put to the user immediately
+              before that stage runs, so an answer is given with the previous stage's result in
+              front of them -- the anchor figure before clustering, the label counts before
+              segmentation. Some questions cannot be asked any earlier anyway, segment's
+              exclude_celltypes among them: its options are the annotation's own labels.
 --out         merge the answers over the platform defaults, validate, and write run.json. Exit 2 on
               invalid answers, with the reasons on stdout.
 --modules     the knowledge-graph modules the annotation can serve, for the tissue question.
@@ -269,16 +272,13 @@ def resolve_questions(inspect: dict, answers: dict, phase: str = "setup") -> dic
             item["options"] = options
         out.setdefault(int(q["round"]), []).append(item)
 
-    # At most 4 questions per AskUserQuestion call. Rounds are a grouping, not a promise: a round
-    # that came out short takes the overflow from the next one.
-    rounds, carry = [], []
-    for n in sorted(out):
-        pending = carry + out[n]
-        rounds.append({"round": len(rounds) + 1, "questions": pending[:4]})
-        carry = pending[4:]
-    while carry:
-        rounds.append({"round": len(rounds) + 1, "questions": carry[:4]})
-        carry = carry[4:]
+    # At most 4 questions per AskUserQuestion call, and otherwise as few calls as possible. `round`
+    # orders the questions within the stage; it does NOT force a call boundary. It used to, from
+    # when every question was asked before the run and the rounds were the whole conversation --
+    # keeping that here would ask a stage's two remaining questions in two separate prompts.
+    ordered = [q for n in sorted(out) for q in out[n]]
+    rounds = [{"round": i + 1, "questions": ordered[i * 4:(i + 1) * 4]}
+              for i in range((len(ordered) + 3) // 4)]
     return {"platform": cfg["platform"], "regime": cfg["regime"], "dimension": cfg["dimension"],
             "phase": phase, "rounds": rounds}
 
@@ -312,9 +312,15 @@ def main():
     ap.add_argument("--answers", type=Path)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--questions", action="store_true")
-    ap.add_argument("--phase", choices=["setup", "after-annotation"], default="setup",
-                    help="after-annotation returns the questions whose options are the annotation's "
-                         "own labels, which do not exist before it has run")
+    ap.add_argument("--phase", default="setup",
+                    choices=["setup", "tile", "downsample", "cluster", "annotate", "filter",
+                             "segment"],
+                    help="the STAGE whose questions to return. They are asked immediately before "
+                         "that stage runs, so each answer is given with the previous stage's result "
+                         "already on screen. setup is what has to be settled before anything runs: "
+                         "the environment, the output directory, the frame and the tissue "
+                         "(species/organ is read by select_gene_panel during downsample, so it "
+                         "cannot wait for the annotation)")
     ap.add_argument("--modules", action="store_true")
     ap.add_argument("--species")
     a = ap.parse_args()

@@ -41,9 +41,22 @@ On `INSTALLED`, **skip steps 1 and 2 and go straight to step 3.** That is the wh
 setup: two commands, a couple of seconds. Cloning again or reinstalling "to be safe" costs minutes
 and changes nothing.
 
-**If it does not exist**, or `--check` reports a problem, this is a first install or a broken one:
-start at step 1. (A different `--prefix` on the original install puts the record elsewhere; if the
-user mentions one, look there instead.)
+**If `--check` reports that packages differ from the verified lock**, that is the one problem with
+its own quick fix -- a CPU-only install resolves package versions freely and can land on a
+combination nobody has run. Run the repair it names and carry on; it takes seconds and reinstalls
+nothing else:
+
+```bash
+python3 "<its "bootstrap" value>" --repair
+```
+
+Then go to step 3. Tell the user which packages moved, in one line. Do not reinstall from scratch
+for this, and never hand them a `pip install` to paste -- the installer owns package versions, which
+is the whole point of there being a lock.
+
+**If the file does not exist**, or `--check` reports anything else, this is a first install or a
+broken one: start at step 1. (A different `--prefix` on the original install puts the record
+elsewhere; if the user mentions one, look there instead.)
 
 ---
 
