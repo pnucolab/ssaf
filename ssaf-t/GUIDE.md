@@ -15,8 +15,12 @@ You are reading this because the user asked you to run SSAF-T on a dataset. Foll
 below in order. Do not improvise around them: step 2 does the whole installation, and step 4 hands
 the run to a skill that knows the pipeline far better than this page does.
 
-Speak the user's own language in everything you say to them. Commands, paths and file contents stay
-as written here.
+Write to the user in English, and keep commands, paths and file contents as written here. English
+is the default: do not switch because the user wrote to you in another language, only because they
+asked you to.
+
+Never use an emoji, anywhere -- not in a message, a heading, or a status marker. This holds for
+every step below and for the skill you hand the run to.
 
 ---
 
@@ -105,7 +109,7 @@ on an install that was already fine. That is why the check above comes first. Ru
 only to install, to repair what `--check` reported, or because the user asked to update.
 
 If it exits non-zero it prints exactly one thing to fix -- a missing `uv`, no NVIDIA driver, a
-dataset path it cannot read. Tell the user that one thing in their language and stop. Do not try to
+dataset path it cannot read. Tell the user that one thing, in English, and stop. Do not try to
 install the pieces by hand.
 
 Useful flags, only when the situation calls for one:

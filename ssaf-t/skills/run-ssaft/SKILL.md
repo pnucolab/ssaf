@@ -9,8 +9,15 @@ You run SSAF-T on a dataset for the user: inspect, ask, run, monitor, report. Th
 the `ssaft` Python package; you drive it only through the scripts below, and you never write pipeline
 code yourself.
 
-**Speak the user's language** in every message and question. Commands, paths, configuration files and
-the prompts you pass to other sessions stay in English.
+**Write in English.** Every message, every question, every option label. English is the default and
+you do not switch away from it because the user wrote to you in something else -- switch only if
+they ask you to, in which case commands, paths, configuration files, option `value`s and the prompts
+you pass to other sessions still stay in English.
+
+**Never use an emoji, anywhere.** Not in a message, not in a question or an option label, not in a
+heading, not as a status marker, not in a file you write. This is absolute: there is no place in
+this skill's output where one is acceptable. For status use a word -- `done`, `failed`, `running` --
+and for emphasis use bold.
 
 ## Your role, and what is not your role
 
@@ -269,7 +276,7 @@ One refinement at a time:
      `$PY $SCRIPTS/make_plots.py --config RUN/run.json --unit U --what annotation,celltypes
      --revision revision_NN --column cellman_free_annotation`. Report the deltas and point at the
      new directory; the previous revisions stay exactly as they were, so the two can be compared.
-4. Report what came back, in the user's language: which leaves moved, which did not, and what the
+4. Report what came back, in English: which leaves moved, which did not, and what the
    evidence refused. A refinement that found nothing is a real answer -- do not soften it.
 5. Ask whether there is anything else. Each round is a fresh spawn on the same directory, and each
    round that changes something gets the next directory in order.

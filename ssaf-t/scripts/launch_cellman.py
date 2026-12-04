@@ -65,6 +65,9 @@ Nobody reads this session, but a relay reaches the person who started the run:
 means it has not come yet -- call `wait` again, as often as it takes. A person may take hours; keep
 waiting rather than deciding for them.
 
+Write every question and every option in English, and never put an emoji in one -- a relayed
+question is shown to the person as you wrote it.
+
 Use it for a decision the evidence cannot settle, and above all for **which knowledge-graph module to
 annotate against** when the tissue is ambiguous. Guessing a module silently produces an annotation
 that looks finished and is wrong, and nobody finds out.
