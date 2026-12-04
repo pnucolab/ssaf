@@ -174,6 +174,35 @@ def probe(py: Path, mods) -> dict:
     return json.loads(r.stdout.strip().splitlines()[-1])
 
 
+# The packages whose versions decide whether clustering works. The GPU lock pins every one of
+# them; a CPU install used to pin NOTHING, so it resolved whatever was newest that day and could
+# land on a combination nobody had run -- which is how a CPU-only machine hit scanpy calling
+# `.getnnz()` on a scipy sparse ARRAY while the identical code passed on every GPU host. Constrain
+# these to the lock's verified versions on CPU too, and leave the rest of the resolution free.
+CPU_PINNED = ("numpy", "scipy", "scikit-learn", "scanpy", "anndata", "pynndescent")
+
+
+def cpu_constraints(src: Path, prefix: Path) -> Path | None:
+    """The verified versions of CPU_PINNED, lifted from the GPU lock into a constraints file."""
+    lock = src / "requirements-lock.txt"
+    if not lock.exists():
+        return None
+    want = {n.lower(): None for n in CPU_PINNED}
+    for line in lock.read_text().splitlines():
+        line = line.split("#", 1)[0].strip()
+        if "==" not in line:
+            continue
+        name = line.split("==", 1)[0].strip().lower().replace("_", "-")
+        if name in want and want[name] is None:
+            want[name] = line.split(";", 1)[0].strip()
+    pins = [v for v in want.values() if v]
+    if not pins:
+        return None
+    out = prefix / "cpu-constraints.txt"
+    out.write_text("\n".join(pins) + "\n")
+    return out
+
+
 def build_env(prefix: Path, src: Path, gpu: bool, avx512: bool, log: Path) -> Path:
     uv = shutil.which("uv")
     venv = prefix / "env"
@@ -191,7 +220,17 @@ def build_env(prefix: Path, src: Path, gpu: bool, avx512: bool, log: Path) -> Pa
         run([uv, "pip", "install", "--python", py, "-r", lock, *GPU_INDEXES], log, env=env)
         run([uv, "pip", "install", "--python", py, "--no-deps", *simd, src], log, env=env)
     else:
-        run([uv, "pip", "install", "--python", py, *simd, src], log, env=env)
+        # Constrained to the lock's versions where we have them; if that cannot resolve on this
+        # platform, fall back to a free resolution rather than refusing to install, and say so --
+        # an unpinned environment that runs beats a pinned one that will not build.
+        cons = cpu_constraints(src, prefix)
+        head = [uv, "pip", "install", "--python", py, *simd]
+        if cons is None or run([*head, "--constraint", cons, src], log, env=env,
+                               check=False).returncode != 0:
+            if cons is not None:
+                say("[3/5] the verified CPU pins did not resolve here; installing unconstrained "
+                    "(report this with your platform and python version)")
+            run([*head, src], log, env=env)
 
     # Only what CeLLMan needs and SSAF-T did not already bring. Never its requirements.txt wholesale:
     # see CELLMAN_IMPORTS.

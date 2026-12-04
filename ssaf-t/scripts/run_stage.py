@@ -755,8 +755,8 @@ def st_downsample(run, unit):
     adata.write_h5ad(run.udir(unit) / "anchors.h5ad")
     # The one figure that catches the mistake which wastes a whole run: anchors in the background
     # because the stain polarity or the mask threshold was wrong.
-    plots(run, unit, "anchors")
-    return {"anchors": int(adata.n_obs), "genes": int(adata.n_vars)}
+    fig = plots(run, unit, "anchors")
+    return {"anchors": int(adata.n_obs), "genes": int(adata.n_vars), **fig}
 
 
 def chunked_pca(adata, n_comps, chunk=500_000, gpu=True):
@@ -940,8 +940,8 @@ def st_filter(run, unit):
     import numpy as np
     fm = np.asarray(an.dataset.zarr_group["filtered_celltype_maps"][:])
     kept = round(float((fm >= 0).mean()), 4)
-    plots(run, unit, "celltypes")          # one wide figure per cell type, now that the map exists
-    return {"kept_voxel_fraction": kept}
+    fig = plots(run, unit, "celltypes")    # one wide figure per cell type, now that the map exists
+    return {"kept_voxel_fraction": kept, **fig}
 
 
 def nuclei_element(run, unit, sdata):
@@ -1009,7 +1009,11 @@ def nuclei_z_from_transcripts(sdata, nuc, tx_key):
 
 def plots(run, unit, what):
     """Quality-control PNGs, at the stage where their inputs first exist. A figure is a report on the
-    stage, never part of it: a failure here is logged and the stage still counts as done."""
+    stage, never part of it: a failure here is logged and the stage still counts as done.
+
+    Returns what to put in the stage's summary, so the figure reaches `status.py` and from there the
+    user. Printing the path to stdout is not enough -- stdout scrolls past, and a figure nobody is
+    told about is a figure nobody looks at, which defeats the one check that catches a wasted run."""
     script = Path(__file__).resolve().parent / "make_plots.py"
     cmd = [sys.executable, str(script), "--config", str(run.cfg_path), "--unit", str(unit),
            "--what", what, "--revision", str(run.cfg["map"]["revision"]),
@@ -1020,8 +1024,19 @@ def plots(run, unit, what):
         print(r.stdout[-8000:])
         if r.returncode != 0:
             log(f"figures ({what}) failed with {r.returncode}; the stage itself is unaffected")
+            return {"figures_error": f"make_plots.py exited {r.returncode}; see the stage log"}
+        # make_plots.py ends with one JSON object; its "made" maps each figure to its path.
+        try:
+            made = json.loads(r.stdout[r.stdout.rindex("\n{"):]).get("made", {})
+        except Exception:                                         # noqa: BLE001
+            return {}
+        flat = []
+        for v in made.values():
+            flat.extend(v if isinstance(v, list) else ([v] if v else []))
+        return {"figures": flat}
     except Exception as e:                                        # noqa: BLE001
         log(f"figures ({what}) could not run: {type(e).__name__}: {e}")
+        return {"figures_error": f"{type(e).__name__}: {e}"}
 
 
 def st_nuclei(run, unit):

@@ -142,6 +142,13 @@ While it runs:
   (it carries the running stage's log tail) at most every few minutes, or when the user asks.
 - After each finished stage, one line to the user: the stage, how long it took, and the summary it
   returned (anchors, clusters, ...).
+- **When a summary carries `figures`, give the user the path** -- a figure nobody is told about is a
+  figure nobody opens. This matters most at `downsample`, which writes `plots/anchors.png`: it is the
+  one check that catches the mistake that wastes a whole run, anchors sampled in the background
+  because the stain polarity or the mask threshold was wrong. Say that it is there, say what to look
+  for in it, and do it before `cluster` starts -- after an hour of clustering and mapping is too
+  late. A summary carrying `figures_error` instead means the stage succeeded but its figure did not:
+  report that too, as its own line, rather than passing over it in silence.
 - On failure, `status.py` gives the error and the log tail. Look it up in
   [references/stages.md](references/stages.md#failures). Fix what is not a user decision -- a
   directory this same run left half-written, for instance, after telling the user -- and otherwise
