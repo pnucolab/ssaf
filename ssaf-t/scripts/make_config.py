@@ -34,6 +34,7 @@ import argparse
 import copy
 import json
 import re
+import shutil
 import sys
 import urllib.request
 from pathlib import Path
@@ -125,6 +126,38 @@ def build(inspect: dict, answers: dict) -> dict:
         stages.insert(stages.index("segment"), "nuclei")   # its own stage: its own log, and re-runnable
     cfg["stages"] = stages
     return cfg
+
+
+# Run-directory size as a multiple of the dataset's own size. Only the Xenium 3D figure is a
+# direct measurement -- a 1.10 GB crop produced a 5.48 GB run directory -- and the others are
+# rough. They are multiples rather than constants because the constants they replaced (2.3 / 43 /
+# 60 GB) were taken on full sections and quoted unchanged on crops, telling someone with a 3.3 GB
+# input to find 60 GB of disk. inspect_dataset.py has always measured the real size and nothing
+# read it; this is what reads it.
+RUN_DIR_MULTIPLE = {("xenium", 2): 2.0, ("xenium", 3): 5.0, ("visiumhd", 2): 4.0}
+RUN_DIR_MULTIPLE_DEFAULT = {2: 3.0, 3: 5.0}
+
+
+def disk_note(cfg: dict, inspect: dict) -> str | None:
+    """One line about the space the run will need, or None when it cannot be worked out."""
+    size = inspect.get("size_gb")
+    if not size or not cfg.get("run_dir"):
+        return None
+    mult = RUN_DIR_MULTIPLE.get((cfg["platform"], cfg["dimension"]),
+                                RUN_DIR_MULTIPLE_DEFAULT.get(cfg["dimension"], 3.0))
+    need = size * mult
+    where = Path(cfg["run_dir"])
+    while not where.exists() and where != where.parent:
+        where = where.parent
+    try:
+        free = shutil.disk_usage(where).free / 2**30
+    except OSError:
+        return f"run directory: about {need:.0f} GB estimated ({size:.1f} GB dataset x {mult:g})"
+    msg = (f"run directory: about {need:.0f} GB estimated ({size:.1f} GB dataset x {mult:g}), "
+           f"{free:.0f} GB free on {where}")
+    if free < need:
+        msg += "  -- NOT ENOUGH. Choose another location, or free space before starting."
+    return msg
 
 
 def validate(cfg: dict, inspect: dict) -> list[str]:
@@ -348,6 +381,9 @@ def main():
         a.out.parent.mkdir(parents=True, exist_ok=True)
         a.out.write_text(json.dumps(cfg, indent=1))
     print(summary(cfg))
+    note = disk_note(cfg, inspect)
+    if note:
+        print(note)
 
 
 if __name__ == "__main__":

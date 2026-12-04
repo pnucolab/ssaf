@@ -82,7 +82,7 @@
    "title": "Where should the run directory go?",
    "round": 2,
    "doc": "outputs",
-   "runtime": "Option 1 is '{cwd}/ssaft_runs/{dataset directory name}', option 2 '{dataset parent}/ssaft_{name}'. Both descriptions carry the space needed, measured: Xenium 2D 2.3 GB, Visium HD 43 GB (the zarr copy of the bins and the full-resolution H&E dominate), Xenium 3D about 60 GB (z-stack and tiles).",
+   "runtime": "Option 1 is '{cwd}/ssaft_runs/{dataset directory name}', option 2 '{dataset parent}/ssaft_{name}'. Both descriptions carry the space the RUN DIRECTORY will need -- not the size of the dataset, which is already on disk. Work it out from inspect.json's `size_gb`, which is the dataset's measured size, and the multiple for this platform and frame: Xenium 2D about 2x, Xenium 3D about 5x (the z-stack and the tiles), Visium HD about 4x (the zarr copy of the bins and the full-resolution H&E dominate). Measured on a 1.10 GB Xenium 3D crop that produced a 5.48 GB run directory, and consistent with the full sections those multiples came from: a full Xenium 3D section is roughly 12 GB in and 60 GB out. State the number you computed, and say it is an estimate -- the anchor count the user picks moves it, because anchors.h5ad and the clustered h5ad scale with it. Never quote the full-section figure for a crop: 60 GB for a 3.3 GB input is wrong by more than an order of magnitude and sends people looking for a disk they do not need.",
    "phase": "setup"
   },
   {
