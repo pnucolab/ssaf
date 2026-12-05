@@ -862,6 +862,25 @@ def main():
             if record.exists():
                 src = Path(json.loads(record.read_text())["source"])
             rep = verify(venv, src, gpu)
+            # The install can be healthy and still be wired where nothing reads. A host that sets
+            # CLAUDE_CONFIG_DIR after the install -- or an install made before the host did --
+            # leaves the skills in ~/.claude while every session looks in the other directory, and
+            # the only symptom is the annotation dying with "Unknown command" long afterwards.
+            # Ask the filesystem, not the record. install.json says where the LAST FULL install
+            # wired things, and that goes stale the moment anything re-wires or the host changes
+            # its config directory -- on a machine that has just been repaired it would report a
+            # problem that is no longer there. What matters is whether the skill is in the
+            # directory this host reads, right now.
+            sk = (base / "skills") if host == "claude" else (
+                base / "skills" if os.environ.get("CODEX_HOME") else base / ".agents" / "skills")
+            if not (sk / SKILL).exists():
+                wired = (json.loads(record.read_text()).get("wiring") or {}).get("base") \
+                    if record.exists() else None
+                raise Fail(f"this host reads {base}, and {SKILL} is not wired into it"
+                           + (f" (install.json last wired {wired})" if wired else ""),
+                           "re-run this script (without --check) to wire the skills where they "
+                           "are read. Nothing installed is rebuilt and no run output is touched. "
+                           "Do not symlink them by hand.")
             if rep.get("version_drift"):
                 raise Fail(f"{len(rep['version_drift'])} package(s) differ from the verified lock "
                            f"(listed above); clustering and mapping are only tested at those versions",

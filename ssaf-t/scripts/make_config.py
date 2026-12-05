@@ -102,6 +102,19 @@ def build(inspect: dict, answers: dict) -> dict:
             base = merge({k: v for k, v in base.items() if not k.isdigit()},
                          base.get(str(dim)) or base.get(str(P["default_dimension"])) or {})
         cfg[s] = merge(base, answers.get(s, {}))
+    # The z-stack source has to reach ssaft as a path it can open. The platform defaults name it
+    # relative to the dataset ("morphology.ome.tif"), which reads naturally and is wrong by the
+    # time ssaft gets it: ssaft does not join it to the dataset directory, so a run started from
+    # anywhere else dies with FileNotFoundError in the zstack stage having written nothing.
+    # inspect.json already measured the real path, so prefer that and fall back to joining.
+    src = cfg.get("zstack", {}).get("source")
+    if src and not Path(src).is_absolute():
+        found = (inspect.get("files") or {}).get("zstack")
+        if found and "{" not in src:          # a pattern like mosaic_{stain}_z*.tif is not a file
+            cfg["zstack"]["source"] = str(found)
+        else:
+            cfg["zstack"]["source"] = str(Path(inspect["path"]) / src)
+
     if cfg["regime"] == "count" and "bin_size" in cfg["load"]:
         cfg["vf"]["bin_um"] = float(cfg["load"]["bin_size"])      # the blur raster is the bin grid
 

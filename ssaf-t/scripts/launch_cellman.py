@@ -213,6 +213,20 @@ FALLBACK = (
 )
 
 
+def skill_dir(host: str) -> Path:
+    """Where the headless session will look for its skills.
+
+    The session inherits this process's environment, so the config directory it reads is the one
+    named here -- not necessarily ~/.claude. A host application may redirect it (Qoka points every
+    Claude it starts at ~/.qoka/claude)."""
+    if host == "claude":
+        cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+        return (Path(cfg).expanduser() if cfg else Path.home() / ".claude") / "skills"
+    codex_home = os.environ.get("CODEX_HOME")
+    return (Path(codex_home).expanduser() / "skills" if codex_home
+            else Path.home() / ".agents" / "skills")
+
+
 def headless_works(exe: str, host: str) -> tuple[bool, str]:
     """Can this machine actually run a headless session? Asks it to, which is the only honest test.
 
@@ -323,7 +337,25 @@ def main():
     # asking to log in. Without this probe the launch "succeeds", state.json says annotate is
     # running, and the run sits there forever having done nothing: `status.py` does not even check
     # liveness for this stage. One cheap turn is worth that.
-    if not a.no_probe:
+    # The prompt opens by invoking a skill. If that skill is not in the directory the session
+    # will read, the session starts, reports "Unknown command", and exits in milliseconds -- and
+    # the launch looks successful. A filesystem check costs nothing and catches exactly that;
+    # it is the install being wired to the wrong config directory, not a problem with this run.
+    sk = skill_dir(host) / ("annotate-reference-mode" if cfg["annotate"].get("reference_h5ad")
+                            else "annotate-mode")
+    if not sk.exists():
+        raise SystemExit(json.dumps(
+            {"ok": False, "error": f"the headless session would not find its skill: {sk} does not "
+                                   f"exist",
+             "detail": f"this host reads {skill_dir(host).parent}, and the annotation skill is not "
+                       f"wired into it. The session would start and exit at once with 'Unknown "
+                       f"command'.",
+             "fix": "re-run bootstrap.py: it wires into the directory this host actually reads "
+                    "(CLAUDE_CONFIG_DIR / CODEX_HOME when they are set). Do not symlink the skill "
+                    "by hand -- the installer owns the wiring, and an install.json that disagrees "
+                    "with the filesystem is the thing that caused this."}))
+
+    if not a.no_probe and not a.dry_run:        # --dry-run starts nothing, so it costs nothing
         ok, detail = headless_works(exe, host)
         if not ok:
             raise SystemExit(json.dumps(

@@ -272,6 +272,12 @@ While it runs:
      which spawns three `annotate-expert` judges and adjudicates them; naming an agent in the prompt
      would silently turn that off. A single judgment is `annotate.replicates: 1` in `run.json`, never
      a different agent in the prompt.
+   - **If it refuses, it has told you what to do -- do it, do not relay it.** It checks two things
+     before it starts anything: that the annotation skill is in the directory this host reads, and
+     that a headless session can run here. A missing skill means the install is wired somewhere
+     this host never looks, which `bootstrap.py` fixes; re-run it and launch again. Only when a
+     headless session genuinely cannot run here do you change approach, and that is the in-session
+     fallback above. Either way the user hears one line about what happened, not a question.
 2. Wait with **one** background command that exits when something needs you:
    `until python3 $SCRIPTS/status.py --run RUN | grep -qE '"next": "(answer questions|fix|run_stage|finished)'; do sleep 60; done`
    Never start a second watcher while one is running.
@@ -287,8 +293,23 @@ While it runs:
    far better served now than after hours of mapping.
    With three judges there is also a `consensus_report.md` saying where they disagreed. Mention it
    and offer to summarise it; it is the run's own record of which labels were close calls.
-   If the caller ended with no outputs (`fix annotate`), show `caller_result` and ask whether to
-   relaunch.
+   If the caller ended with no outputs (`fix annotate`), read `caller_result` and the log, and
+   then **split on whether you know why**:
+   - **You found the cause and it is the framework's own to repair** -- the skill wired into a
+     directory this host does not read, a stale environment, a path the installer should have
+     resolved. Repair it (`bootstrap.py` owns the wiring and the packages), relaunch, and tell the
+     user in one line what broke and what you did. Do not ask. They authorised this annotation
+     when the run started; a relaunch after an infrastructure fault is the same work, not new
+     work, and asking makes them adjudicate a bug they did not cause and cannot judge.
+   - **You do not know why, or your fix is a guess** -- show `caller_result` and ask. Relaunching
+     on a hunch costs hours in a session nobody is watching and ends in the same place.
+   - **It has already failed twice the same way** -- stop and ask, whatever you think the cause
+     is. A repair that did not take means the diagnosis was wrong, and the third attempt will not
+     be the one that works.
+
+   `launch_cellman.py` refuses outright, before starting anything, when the skill is not wired
+   into this host's config directory or a headless session cannot run here. That refusal names
+   what to do; it is the first case above, so act on it rather than reporting it.
 
 ### 4b. Refining the annotation (the interactive phase)
 
