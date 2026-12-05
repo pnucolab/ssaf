@@ -886,14 +886,18 @@ def main():
                            f"(listed above); clustering and mapping are only tested at those versions",
                            f"run: python3 {Path(__file__).resolve()} --repair")
             info = json.loads(record.read_text()) if record.exists() else {}
+            live = run(["git", "-C", str(src), "rev-parse", "--short", "HEAD"]).stdout.strip()
             if a.json:
                 print(json.dumps({"ok": True, "source": str(src), "report": rep,
+                                  "source_commit": live,
+                                  "source_commit_at_install": info.get("source_commit", ""),
                                   "skill_md": info.get("skill_md", "")}, indent=1))
             else:
                 # The same handle the full run prints. A caller that skipped the install still has
                 # to be able to reach the instructions, whichever way its session can load them.
                 print(f"\nINSTALLED  nothing to do; this install is healthy\n"
-                      f"  skill     : {info.get('skill_md', '(unknown -- re-run without --check)')}\n",
+                      f"  skill     : {info.get('skill_md', '(unknown -- re-run without --check)')}\n"
+                      f"  SSAF-T    : {src} @ {live or '(not a git checkout)'}\n",
                       flush=True)
             return
         env_info = preflight(gpu, a.dataset, prefix, log)
@@ -904,7 +908,14 @@ def main():
         # The absolute paths back into this checkout. The skill resolves $SCRIPTS from here rather
         # than relative to itself, because an installation made with --copy has no '../../scripts'
         # next to the copied skill -- only a symlinked one does.
+        # Which SSAF-T this environment was actually built from. run.json's `ssaft_requires` is
+        # the version check, and it cannot tell these apart: SSAF-T has been 0.1.0 throughout, so
+        # ">=0.1.0" is satisfied by every commit that ever existed. The commit is the only thing
+        # that distinguishes a package built last week from one built today, and a bug report
+        # without it cannot be placed.
+        head = run(["git", "-C", str(src), "rev-parse", "--short", "HEAD"]).stdout.strip()
         result = {"ok": True, "prefix": str(prefix), "venv": str(venv), "source": str(src),
+                  "source_commit": head,
                   "python": str(venv / "bin" / "python"), "scripts": str(HERE / "scripts"),
                   "bootstrap": str(Path(__file__).resolve()), "guide": str(HERE / "GUIDE.md"),
                   "skill_md": wiring.get("skill_md", ""),

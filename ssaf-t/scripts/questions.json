@@ -351,12 +351,12 @@
    "round": 5,
    "doc": "annotate",
    "default_label": "Consensus",
-   "default_why": "three judges, adjudicated per cell type. This is what makes the annotation reproducible and what records where the judges disagreed. It costs about 3x the tokens of a single run and roughly the same wall-clock, since the judges run in parallel and the heavy compute runs once",
+   "default_why": "three annotation agents judge the dataset in parallel. It costs about 3x the tokens of a single run and roughly the same wall-clock. How much they agreed on each cell type is written in consensus_report.md",
    "alternatives": [
     {
      "value": 1,
      "label": "Single judgement",
-     "why": "one judgment. Cheaper, and not reproducible: a borderline cell type becomes a coin flip with nothing recording that it was one"
+     "why": "one annotation agent judges the dataset on its own. Cheaper, and there is no consensus_report.md"
     }
    ],
    "phase": "annotate"

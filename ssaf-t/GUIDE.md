@@ -11,9 +11,15 @@
 
 # Guide: set up and run SSAF-T
 
-You are reading this because the user asked you to run SSAF-T on a dataset. Follow the four steps
-below in order. Do not improvise around them: step 2 does the whole installation, and step 4 hands
-the run to a skill that knows the pipeline far better than this page does.
+You are reading this because the user asked you to run SSAF-T on a dataset. Start with **First:
+is this machine already set up?** below, then follow the four numbered steps in order. Do not
+improvise around them: step 2 does the whole installation, and step 4 hands the run to a skill
+that knows the pipeline far better than this page does.
+
+That first section is not optional and it is not only for new machines. On one that already has
+SSAF-T it is the whole of the update -- it pulls the skill, which is where fixes arrive. Jumping
+straight to step 1 leaves the user running the skill as it was the day they installed it, however
+long ago that was.
 
 Write to the user in English, and keep commands, paths and file contents as written here. English
 is the default: do not switch because the user wrote to you in another language, only because they
@@ -48,6 +54,9 @@ scripts are **symlinked** out of that checkout and read from it on every run, so
 fix reaches this machine -- and skipping it leaves the user running whatever was current the day
 they first installed, which is exactly how a bug that was fixed weeks ago bites someone again. It
 costs a second and touches no package.
+
+It updates the skill and the scripts; the SSAF-T package stays at the commit it was installed at,
+which `--check` prints. Do not re-run the installer just to move it.
 
 If the `pull` itself fails, do not reinstall and do not start repairing the checkout. A
 `--ff-only` pull refuses for two ordinary reasons: there is no network right now, or someone edited
