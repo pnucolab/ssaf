@@ -232,7 +232,27 @@ def validate(cfg: dict, inspect: dict) -> list[str]:
     return errs
 
 
-def summary(cfg: dict) -> str:
+def pending_stages(inspect: dict, answers: dict) -> set:
+    """The stages that still have questions nobody has been asked yet.
+
+    The summary table is shown before the run starts, when only the setup round has happened. Every
+    other section in it is a platform default the user has not seen a question about, and printing
+    those next to the settled ones reads as "all of this is decided" -- which is how someone ends up
+    believing they chose a value they were never offered."""
+    out = set()
+    for ph in {q.get("phase", "setup") for q in QUESTIONS["questions"]} - {"setup"}:
+        if any(r["questions"] for r in resolve_questions(inspect, answers, ph)["rounds"]):
+            out.add(ph)
+    return out
+
+
+# Which config section each stage's questions write into, where the names differ.
+STAGE_SECTIONS = {"downsample": ("downsample", "image", "vf", "panel"), "tile": ("tile",),
+                  "cluster": ("cluster",), "filter": ("filter",), "annotate": ("annotate",),
+                  "segment": ("segment",)}
+
+
+def summary(cfg: dict, pending: set | None = None) -> str:
     rows = [("platform", f"{cfg['platform']} ({cfg['regime']}, {cfg['dimension']}D)"),
             ("dataset", cfg["dataset_path"]),
             ("run directory", cfg["run_dir"]),
@@ -250,7 +270,9 @@ def summary(cfg: dict) -> str:
         vals = {k: v for k, v in cfg[s].items()
                 if not k.startswith("_") and not k.isdigit() and k != "verified"}
         if vals:
-            rows.append((s, ", ".join(f"{k}={v}" for k, v in vals.items())))
+            later = any(s in STAGE_SECTIONS.get(st, ()) for st in (pending or ()))
+            rows.append((s, ", ".join(f"{k}={v}" for k, v in vals.items())
+                         + ("   [defaults -- asked before this stage runs]" if later else "")))
     w = max(len(k) for k, _ in rows)
     return "\n".join(f"  {k.ljust(w)}  {v}" for k, v in rows)
 
@@ -425,7 +447,7 @@ def main():
     if a.out:
         a.out.parent.mkdir(parents=True, exist_ok=True)
         a.out.write_text(json.dumps(cfg, indent=1))
-    print(summary(cfg))
+    print(summary(cfg, pending_stages(inspect, answers)))
     note = disk_note(cfg, inspect)
     if note:
         print(note)
