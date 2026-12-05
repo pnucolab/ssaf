@@ -15,9 +15,10 @@ centroids are read: ``segment_cells`` takes polygon centroids from a shapes elem
 points element, and never the outlines. Polygonising a label image of 100k nuclei to then discard the
 polygons would be work done for nothing.
 
-**Each segmenter gets its own virtual environment**, at ``<prefix>/env-<model>``. StarDist pulls in
-TensorFlow and Mesmer pulls in DeepCell, and neither belongs in an environment pinned to a verified
-CUDA 13 + torch stack; even Cellpose, which uses torch, would be free to move the pinned version.
+**Each segmenter gets its own virtual environment**, at ``<prefix>/env-<model>`` (``-cpu`` on a run
+with no GPU, which installs a CPU torch). StarDist pulls in TensorFlow and Mesmer pulls in
+DeepCell, and neither belongs in an environment pinned to a verified CUDA 13 + torch stack; even
+Cellpose, which uses torch, would be free to move the pinned version.
 They are run as subprocesses and exchange a .npy image for a .npy label array, so nothing they
 install can reach the environment the pipeline runs in.
 
@@ -85,6 +86,15 @@ MODELS = {
     "cellpose": {
         "python": "3.11",
         "pip": ["cellpose>=3.0,<4"],
+        # `pip install cellpose` takes torch from PyPI, and the PyPI torch wheel for linux x86_64
+        # carries the whole CUDA runtime: 3.0 GB of nvidia/ plus 995 MB of triton inside a 5.8 GB
+        # environment (measured). On a run with no GPU that is 4 GB fetched to be ignored, and on a
+        # small machine it is the difference between installing and filling the disk -- one report
+        # had 3.5 GB free, which 5.8 GB does not fit in. torch's own CPU index gives the SAME
+        # version without any of it: 1.4 GB total, torch 2.15.0+cpu, run end to end on a 7059x7059
+        # Xenium plane (2026-12-05). Only cellpose needs this: the plain `tensorflow` wheel StarDist
+        # and Mesmer install carries no CUDA either way.
+        "cpu_index": "https://download.pytorch.org/whl/cpu",
         "driver": '''
 import numpy as np, sys, json
 from cellpose import models
@@ -224,15 +234,20 @@ def fetch_asset_from_image(spec: dict, log_path: Path) -> bool:
     return True
 
 
-def um_per_pixel(sdata, cfg, image_key) -> float | None:
-    """How many micrometres one pixel of the morphology image covers.
+def um_per_pixel(sdata, cfg, image_key) -> tuple[float | None, str | None]:
+    """How many micrometres one pixel of the morphology image covers, and what said so.
 
     Read off the TRANSCRIPTS element, not the image, because on a Xenium store spatialdata_io
     gives the morphology image an Identity transformation -- taking the scale from the image
     there silently yields 1.0 instead of 0.2125, which is a 4.7x error in everything derived from
     it. This is the same source `ssaft`'s own Dataset.extract_spatialdata_scale uses, and its
     value is pixels per micrometre, so this inverts it. Falls back to the image's own scale when
-    there are no points (a count platform), and to None when nothing says."""
+    there are no points (a count platform), and to None when nothing says.
+
+    The second value is the NAME of the points element the scale came from, or None on that
+    fallback, and it matters as much as the number. That element's intrinsic coordinates are
+    micrometres -- that is exactly what makes its global transformation pixels per micrometre --
+    so it is the frame a nucleus has to be written in. See `place`."""
     from spatialdata.transformations import get_transformation
     for name in (cfg.get("load", {}).get("element_name"), "transcripts", "points"):
         if not name or name not in getattr(sdata, "points", {}):
@@ -241,7 +256,7 @@ def um_per_pixel(sdata, cfg, image_key) -> float | None:
             m = get_transformation(sdata.points[name], get_all=True)["global"]
             sx = m.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y"))[0, 0]
             if sx:
-                return abs(1.0 / sx)
+                return abs(1.0 / sx), name
         except Exception:                                         # noqa: BLE001
             pass
     try:
@@ -249,10 +264,10 @@ def um_per_pixel(sdata, cfg, image_key) -> float | None:
         for tr in (t.values() if isinstance(t, dict) else [t]):
             sc = getattr(tr, "scale", None)
             if sc is not None and float(abs(sc[-1])):
-                return float(abs(sc[-1]))
+                return float(abs(sc[-1])), None
     except Exception:                                             # noqa: BLE001
         pass
-    return None
+    return None, None
 
 
 def ensure_assets(model: str, log_path: Path) -> None:
@@ -281,15 +296,22 @@ def ensure_assets(model: str, log_path: Path) -> None:
                 "before this stage."}))
 
 
-def segmenter_env(prefix: Path, model: str, log_path: Path) -> Path:
-    """The model's own environment, on the interpreter that model can live on."""
+def segmenter_env(prefix: Path, model: str, log_path: Path, gpu: bool = True) -> Path:
+    """The model's own environment, on the interpreter that model can live on.
+
+    A CPU-only run builds its own, at ``env-<model>-cpu``, rather than putting a CPU build under the
+    shared name. The two differ by one torch wheel, and sharing the name would leave a machine that
+    later gains a GPU running the CPU build for ever -- silently, because the environment exists and
+    so is never rebuilt, and because cellpose asked for a GPU it cannot see just warns and carries
+    on. Two directories cost disk only on a machine that has been both."""
     ensure_assets(model, log_path)
     spec = MODELS[model]
+    cpu = bool(spec.get("cpu_index")) and not gpu
     uv = shutil.which("uv")
     if uv is None:
         raise SystemExit(json.dumps({"ok": False, "error": "uv is not on PATH; it is needed to build "
                                                            f"the {model} environment"}))
-    venv = prefix / f"env-{model}"
+    venv = prefix / (f"env-{model}-cpu" if cpu else f"env-{model}")
     py = venv / "bin" / "python"
     if not py.exists():
         log(f"creating {venv} on Python {spec['python']}")
@@ -306,10 +328,19 @@ def segmenter_env(prefix: Path, model: str, log_path: Path) -> Path:
     if probe.returncode != 0:
         log(f"installing {', '.join(spec['pip'])} into {venv} (gigabytes; several minutes)")
         with open(log_path, "a") as fh:
-            r = subprocess.run([uv, "pip", "install", "--python", str(py),
-                                spec.get("numpy", "numpy"), *spec["pip"]],
-                               stdout=fh, stderr=subprocess.STDOUT)
-        if r.returncode != 0:
+            def pip(*args) -> int:
+                return subprocess.run([uv, "pip", "install", "--python", str(py), *args],
+                                      stdout=fh, stderr=subprocess.STDOUT).returncode
+            rc = 0
+            if cpu:
+                # torch first and from its own index; the package then finds it already installed
+                # and never asks PyPI for the CUDA one.
+                log("installing the CPU build of torch first -- this run has no GPU, and it saves "
+                    "2.4 GB of CUDA libraries that would never be used")
+                rc = pip("--index-url", spec["cpu_index"], "torch")
+            if rc == 0:
+                rc = pip(spec.get("numpy", "numpy"), *spec["pip"])
+        if rc != 0:
             raise SystemExit(json.dumps(
                 {"ok": False, "error": f"installing {model} failed", "log": str(log_path),
                  "fix": "read the log; the usual causes are no wheel for this platform and no "
@@ -404,13 +435,14 @@ def main():
         import numpy as np
         labels = np.load(a.labels_npy)
         log(f"labels from {a.labels_npy} ({labels.shape})")
+        scale, ref = um_per_pixel(sdata, cfg, key)
     else:
         # A diameter given in micrometres has to reach the segmenter in pixels, which is what it
         # measures in. Mesmer needs the scale itself whether or not a diameter was given: it
         # resizes the input to the resolution it was trained at, and with no value it assumes the
         # image already is at that resolution.
         opt = {"model": seg.get("nuclei_model"), "gpu": bool(cfg.get("gpu_device"))}
-        scale = um_per_pixel(sdata, cfg, key)
+        scale, ref = um_per_pixel(sdata, cfg, key)
         if scale:
             opt["mpp"] = scale
             log(f"image scale {scale:.4f} um/pixel")
@@ -419,14 +451,33 @@ def main():
                 "and a diameter in micrometres cannot be converted")
         if seg.get("nuclei_diameter_um") and scale:
             opt["diameter_px"] = float(seg["nuclei_diameter_um"]) / scale
-        py = segmenter_env(a.prefix.expanduser(), model, log_path)
+        py = segmenter_env(a.prefix.expanduser(), model, log_path, gpu=opt["gpu"])
         labels = run_segmenter(py, model, plane, opt, log_path)
 
+    # The centroids come out of the segmenter in IMAGE PIXELS, and the obvious move -- hand them
+    # the image's own transformation -- is wrong wherever that transformation is not the one that
+    # reaches the cell-type map. On a Xenium store spatialdata_io gives morphology_focus Identity
+    # while the transcripts carry Scale(1/0.2125), so pixel coordinates went in as though they were
+    # micrometres: 7059 px of tissue declared to be 7059 um, of which the 1500 um map covered the
+    # first 3.6%. Every segmenter then died in `segment` with "markers from 'ssaft_nuclei' do not
+    # land on the cell-type map in either frame", which points at the frame and not at this.
+    # So when a points element gave the scale, the nuclei are written the way THAT element is
+    # written -- intrinsic in micrometres, its transformations attached -- and they land wherever
+    # it lands. With no such element (a count platform) the image IS the lattice and its own
+    # transformation is the right one. Measured on Xenium 2026-12-05: 3.6% before, 99.9% after.
     xy = centroids(labels)
+    if ref and scale:
+        xy = xy * scale
+        frame, tr_of = f"{ref} (micrometres)", sdata.points[ref]
+    else:
+        frame, tr_of = f"{key} (image pixels)", sdata.images[key]
+    bx, by = (xy[:, 0].min(), xy[:, 0].max()), (xy[:, 1].min(), xy[:, 1].max())
+    log(f"nuclei written in the frame of {frame}: "
+        f"x [{bx[0]:.1f}, {bx[1]:.1f}] y [{by[0]:.1f}, {by[1]:.1f}]")
     df = pd.DataFrame({"x": xy[:, 0], "y": xy[:, 1]})
     sdata.points[a.out_points] = PointsModel.parse(
         df, coordinates={"x": "x", "y": "y"},
-        transformations=dict(get_transformation(sdata.images[key], get_all=True)))
+        transformations=dict(get_transformation(tr_of, get_all=True)))
 
     # spatialdata will not overwrite an element inside the store it was read from
     with_disk = set(sdata.elements_paths_on_disk())
@@ -434,7 +485,8 @@ def main():
         sdata.delete_element_from_disk(a.out_points)
     sdata.write_element(a.out_points, overwrite=True)
 
-    print(json.dumps({"ok": True, "nuclei": int(xy.shape[0]), "image": key,
+    print(json.dumps({"ok": True, "nuclei": int(xy.shape[0]), "image": key, "frame": frame,
+                      "um_per_pixel": scale,
                       "model": "labels-npy" if a.labels_npy else model,
                       "points": a.out_points}, indent=1))
 

@@ -174,8 +174,16 @@ Rendering one question:
 
 - `header` is the header, `title` is the question.
 - Options in the order given. **The one marked `default` is option 1**, and its label ends with
-  `(Recommended)`.
-- An option's description is its `why`, unchanged. For option 1, add `doc_url`.
+  `(Recommended)` -- unless the question's `runtime` tells you to promote another, which is how a
+  default that cannot run on this machine stops being the recommendation.
+- An option's description is its `why`, unchanged. A `runtime` note may have you add a sentence of
+  measured fact to it; it never has you rewrite it, and a warning you add to an option is a reason
+  to reconsider which one is option 1 rather than a thing to leave sitting under `(Recommended)`.
+  For option 1, add `doc_url`.
+- **An empty `why` is deliberate**, not something missing: that option is its label and nothing
+  else, so pass an empty description and do not write one. Where the options are names, what you
+  would have put in a description belongs in one line of your own outside the question -- or in
+  which options you offer at all, which is what the `runtime` note will say.
 - Do not invent an option and do not drop one. "Other" is added for you, and is how the user gives a
   value none of the options carry.
 - `runtime` present: these options cannot be written down in advance, because they come from the

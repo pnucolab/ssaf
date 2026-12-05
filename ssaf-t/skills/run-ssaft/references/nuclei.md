@@ -29,10 +29,20 @@ any other -- its own log, its own state, re-runnable on its own. Underneath it i
 segment_nuclei.py --config RUN/run.json --unit U [--model M] [--labels-npy FILE]
 ```
 
-It writes `points['ssaft_nuclei']`: one centroid per nucleus, in the morphology image's pixel frame
-with that image's transformation attached. **Centroids, not outlines** -- `segment_cells` reads
-polygon centroids from a shapes element or x / y from a points element and never the outlines, so
-polygonising a label image of 100k nuclei would be work thrown away.
+It writes `points['ssaft_nuclei']`: one centroid per nucleus. **Centroids, not outlines** --
+`segment_cells` reads polygon centroids from a shapes element or x / y from a points element and
+never the outlines, so polygonising a label image of 100k nuclei would be work thrown away.
+
+**They are written in the frame of whatever gave the pixel scale, not of the image.** The segmenter
+returns pixels, and attaching the morphology image's own transformation is wrong wherever that
+transformation is not the one that reaches the cell-type map. On a Xenium store `spatialdata_io`
+gives `morphology_focus` Identity while the transcripts carry `Scale(1/0.2125)`, so pixels went in
+as though they were micrometres: 7059 px of tissue declared to be 7059 um, of which a 1500 um map
+covered the first 3.6%, and `segment` then stopped with `markers from 'ssaft_nuclei' do not land on
+the cell-type map in either frame`. So when a points element gives the scale, the centroids are
+multiplied by it and carry THAT element's transformations; with no such element the image is the
+lattice and its own transformation is right. The stage logs which frame it chose and reports it as
+`frame` in its JSON. Xenium, 2026-12-05: 3.6% of nuclei on the map before, 100.0% after.
 
 ### Each segmenter gets its own environment
 
@@ -44,20 +54,39 @@ torch.
 | model | interpreter | installed | resolves to | notes |
 |---|---|---|---|---|
 | `cellpose` | 3.11 | `cellpose>=3.0,<4` | cellpose 3.0.9, torch | **The pin is load-bearing.** Cellpose 4 rewrote the API -- no `model_type`, no `channels` -- and the driver is the 3.x call. Unpinned, `pip install cellpose` gives 4.2.1.1 and the driver breaks. |
-| `stardist` | 3.11 | `stardist>=0.9,<0.10`, `tensorflow>=2.16,<2.21`, `csbdeep` | stardist 0.9.2, TF 2.20 | star-convex nuclei; strong on round, well-separated ones |
+| `stardist` | 3.11 | `stardist>=0.9,<0.10`, `tensorflow>=2.16,<2.21`, `csbdeep` | stardist 0.9.2, TF 2.20 | star-convex nuclei; built for CROWDED ones -- the star-convex outline plus NMS separates touching nuclei a box-based detector merges into one |
 | `mesmer` | **3.10** | `deepcell>=0.12,<0.13`, `numpy<2` | deepcell 0.12.10, TF **2.8.4** | `deepcell` declares `requires_python <3.11`, so it cannot live in the pipeline's 3.11 environment -- hence the per-model interpreter. **`numpy<2` is load-bearing**: TF 2.8.4 declares only `numpy>=1.20` but its extensions are bound to the numpy 1 ABI, so an unpinned install resolves to numpy 2 and `import deepcell` dies. **Its weights no longer download**, and are taken from the project's own Docker image instead -- see below. |
 
-Measured on one 1024x1024 uint16 Xenium DAPI crop, CPU only, 2026-12-04:
+**Cellpose's size is torch's, not cellpose's.** The PyPI torch wheel for linux x86_64 bundles the
+CUDA runtime -- 3.0 GB of `nvidia/` and 995 MB of `triton` out of 5.8 GB -- and `pip install
+cellpose` takes it whatever the machine is. A run with no GPU therefore installs torch from
+`download.pytorch.org/whl/cpu` instead, into `env-cellpose-cpu`: the same torch 2.15.0, 1.4 GB
+instead of 5.8 GB, verified running (2026-12-05). The CPU build gets its own directory so that a
+machine which later gains a GPU does not go on quietly using it. StarDist and Mesmer need nothing
+equivalent -- the plain `tensorflow` wheel carries no CUDA either way.
+
+**Measure these with `du -sh --apparent-size`, one directory per call.** Plain `du` reports
+allocated blocks, and on a compressing filesystem that is about half the real figure -- it is where
+an earlier version of this table got 3.8 / 1.1 / 1.3 GB, which is what the directories occupy here
+and not what a fresh machine has to find. And `du` de-duplicates hardlinks across everything in one
+invocation, so measuring all four at once charges the shared wheels to whichever it walked first
+and reports the rest as a fraction of their size.
+
+Measured on one 1024x1024 uint16 Xenium DAPI crop, CPU only, 2026-12-04; sizes re-measured
+2026-12-05:
 
 | model | environment | run | nuclei found | median nucleus |
 |---|---|---|---|---|
-| `cellpose` | 3.8 GB, numpy 2.4.6 + torch 2.15.0 | 19 s | 526 | 21.0 um2 |
-| `stardist` | 1.1 GB, numpy 2.4.6 + TF 2.20.0, built in 43 s | 39 s | 581 | 22.4 um2 |
-| `mesmer` | 1.3 GB, numpy 1 + TF 2.8.4, plus the weights | 19 s | 534 | -- |
+| `cellpose` | 5.8 GB, numpy 2.4.6 + torch 2.15.0; **1.4 GB** on a CPU-only run, torch 2.15.0+cpu | 19 s | 526 | 21.0 um2 |
+| `stardist` | 2.4 GB, numpy 2.4.6 + TF 2.20.0, built in 43 s | 39 s | 581 | 22.4 um2 |
+| `mesmer` | 2.0 GB, numpy 1 + TF 2.8.4, plus the weights | 19 s | 534 | -- |
 
 Cellpose and StarDist are exercised end to end: both installed, ran, and returned nuclei of a
-plausible size for this tissue, StarDist fetching its `2D_versatile_fluo` weights by itself and
-needing no account.
+plausible size for this tissue. **Both fetch their own weights on first use and neither needs an
+account** -- Cellpose its 26 MB `nucleitorch_0` into `~/.cellpose/models`, StarDist its 33 MB
+`2D_versatile_fluo` into `~/.keras/models`. Neither is "the one that needs no weights"; what
+separates them from Mesmer is that Mesmer's download is gone, not that Mesmer has weights and they
+do not.
 
 Mesmer also runs, but only because this script works around a broken download. **`pip install
 deepcell` alone cannot run Mesmer**, and that is worth knowing before anyone "simplifies" this
@@ -129,7 +158,7 @@ corrected diameter or model costs only the stage.
 | `installing <model> failed` | no wheel for this platform, or no network. The log is the unit's `logs/nuclei_install.log` | read the log; offer another segmenter or a file |
 | `the nucleus segmentation found nothing` | the diameter or the model is wrong for this image, or the image is the wrong one | re-run the stage with `nuclei_diameter_um` or `nuclei_model` set |
 | implausibly many nuclei | the same, usually a diameter far too small | the same |
-| `markers from ... do not land on the cell-type map` (in `segment`, not here) | the nuclei are in a different frame than declared | `segment.nuclei_file_frame` for a supplied file, or `segment.nuclei_frame` (`intrinsic` / `global`) to force how ssaft reads them |
+| `markers from ... do not land on the cell-type map` (in `segment`, not here) | the nuclei are in a different frame than declared. Check this stage's `frame` line first: a percentage in the low single digits with a map far smaller than the image means pixels were taken for micrometres | for a supplied file, `segment.nuclei_file_frame`; otherwise `segment.nuclei_frame` (`intrinsic` / `global`) forces how ssaft reads them, but neither helps when the UNITS are wrong rather than the frame |
 
 ## Checking the result before segmenting
 

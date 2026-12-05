@@ -444,24 +444,23 @@
      "mesmer"
     ]
    },
-   "doc": "segment",
-   "runtime": "Only reached once the previous answer chose to run a segmenter, so never offer 'vendor', 'file' or 'none' here -- those are that question's answers, not this one's. Each runs in its OWN environment, built on first use: say that the first run of whichever they pick spends minutes downloading it. Before offering Mesmer, check whether ~/.deepcell/models/MultiplexSegmentation-9.tar.gz exists; when it does not, say in its description that Mesmer cannot currently fetch its weights at all and that picking it will stop the run. Recommend Cellpose or StarDist, which were both measured working end to end and need no account. Offer Mesmer as a real choice only when that file is there. Read references/nuclei.md for what separates them. A nucleus diameter in micrometres or a model name comes through Other and is written to segment.nuclei_diameter_um or segment.nuclei_model, not to this key.",
+   "runtime": "Only reached once the previous answer chose to run a segmenter, so never offer 'vendor', 'file' or 'none' here -- those are that question's answers, not this one's. THE OPTIONS ARE NAMES ONLY. Every 'why' on this question is empty deliberately: pass an empty description for each and do not write one, however useful the sentence you have in mind. What those descriptions used to carry is now decided by WHICH segmenters you offer and in what order, and anything the user has to be told is one line of yours outside the question. Two measurements settle the list. (1) DISK: read the free space (df -h on the prefix) and compare it with the environments -- StarDist 2.4 GB, Mesmer 2.0 GB, Cellpose 5.8 GB on a GPU run because its torch carries CUDA but only 1.4 GB on a CPU-only run, which installs a CPU torch. When the one that would be option 1 does not fit and another does, promote the one that fits, and give the two figures, free and needed, in that line outside the question. (2) MESMER: its weights must be at ~/.deepcell/models/MultiplexSegmentation-9.tar.gz, and when they are not there segment_nuclei.py takes them out of the vendor's Docker image, so check for docker as well as for the file. With neither, LEAVE MESMER OUT of the options -- a names-only list cannot carry a warning, and an option that stops the run is worse offered than withheld; say in one line that it is unavailable here and why, and Other still takes it from a user who has the weights elsewhere. With docker but no weights, offer it and say in that same line that its first run pulls about 5.5 GB. Cellpose and StarDist were both measured working end to end, download their own weights and need no account. references/nuclei.md is what separates them, and is what you answer from if the user asks which to pick rather than putting it in the dialog. A nucleus diameter in micrometres or a model name comes through Other and is written to segment.nuclei_diameter_um or segment.nuclei_model, not to this key.",
    "default_label": {
     "\"cellpose\"": "Cellpose",
     "\"stardist\"": "StarDist",
     "\"mesmer\"": "Mesmer"
    },
-   "default_why": "the segmenter this project's own runs used (MOSTA ssDNA, MERFISH liver), and the one that needs no extra model weights",
+   "default_why": "",
    "alternatives": [
     {
      "value": "stardist",
      "label": "StarDist",
-     "why": "star-convex shapes, which suits round, densely packed nuclei. Brings TensorFlow, so it is installed well away from the pinned CUDA stack"
+     "why": ""
     },
     {
      "value": "mesmer",
      "label": "Mesmer",
-     "why": "DeepCell's nucleus model, trained on tissue imaging rather than cell culture. CURRENTLY UNAVAILABLE unless its weights are already on this machine: DeepCell has closed both download routes (the public S3 bucket answers 403, the token API answers 405), and no account gets past that. The stage refuses to start rather than install a gigabyte and fail"
+     "why": ""
     }
    ],
    "phase": "segment"
