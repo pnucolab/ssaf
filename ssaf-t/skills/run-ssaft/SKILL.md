@@ -149,14 +149,16 @@ The loop, until `rounds` comes back empty:
    questions altogether.
 
 **One phase per stage.** `--phase` names a stage -- `setup`, `tile`, `downsample`, `cluster`,
-`annotate`, `filter`, `segment` -- and you run the loop above once per stage, **immediately before
-that stage runs**, not all of it at the start.
+`annotate`, `map`, `filter`, `segment` -- and you run the loop above once per stage, **immediately
+before that stage runs**, not all of it at the start.
 
 The reason is that these answers are not independent of the run. Anchor count and mask threshold are
 decided far better with the staining image and the tissue in view than from a path; `cluster
 .resolution` is a guess before the anchor figure exists and a judgement after it; and
 `segment.exclude_celltypes` asks the user to name a cell type, which is impossible before the
-annotation has produced the vocabulary. Asking everything up front makes the user answer the last
+annotation has produced the vocabulary; and `map.column` asks which annotation to build the map
+from, which only becomes a real choice once the annotation has run and the interactive phase has
+had its chance to write a refined one. Asking everything up front makes the user answer the last
 question of the run at the moment they know the least about it.
 
 `setup` is the exception and holds what genuinely cannot wait: the environment, the output
@@ -193,7 +195,8 @@ RUN/run.json`. Exit 2 means the answers are not yet runnable -- show the reasons
 questions that fix them, rebuild. Do this after every stage's questions, not only the first: it is
 what carries the new answers into the configuration the next stage reads.
 
-After the `setup` round specifically, show the printed summary table and ask one last question:
+After the `setup` round specifically, show the printed summary table **exactly as the script
+printed it** -- do not re-format it, trim fields out of it, or replace it with your own prose. It lists only what the user has actually settled, and names the stages still to be asked rather than showing defaults for them; a version you rewrite loses that distinction, which is the one thing the table is for. Then ask one last question:
 **Start** (Recommended) / **Change something**. Nothing but `inspect.json`, `answers.json` and
 `run.json` is written before Start. Later stages need no such confirmation -- the user has just
 answered their questions, and the answer was the confirmation.

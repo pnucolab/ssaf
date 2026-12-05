@@ -249,7 +249,7 @@ def pending_stages(inspect: dict, answers: dict) -> set:
 # Which config section each stage's questions write into, where the names differ.
 STAGE_SECTIONS = {"downsample": ("downsample", "image", "vf", "panel"), "tile": ("tile",),
                   "cluster": ("cluster",), "filter": ("filter",), "annotate": ("annotate",),
-                  "segment": ("segment",)}
+                  "segment": ("segment",), "map": ("map",)}
 
 
 def summary(cfg: dict, pending: set | None = None) -> str:
@@ -261,6 +261,7 @@ def summary(cfg: dict, pending: set | None = None) -> str:
             ("environment", cfg["python"]),
             ("device", cfg["gpu_device"] or "CPU"),
             ("stages", " -> ".join(cfg["stages"]))]
+    held: set = set()
     for s in ("zstack", "tile", "panel", "vf", "downsample", "cluster", "map", "filter", "annotate",
               "segment"):
         if s not in cfg or (s in ("tile", "segment", "zstack") and s not in cfg["stages"]):
@@ -269,12 +270,22 @@ def summary(cfg: dict, pending: set | None = None) -> str:
         # parameter, so it stays out of the table the user confirms.
         vals = {k: v for k, v in cfg[s].items()
                 if not k.startswith("_") and not k.isdigit() and k != "verified"}
-        if vals:
-            later = any(s in STAGE_SECTIONS.get(st, ()) for st in (pending or ()))
-            rows.append((s, ", ".join(f"{k}={v}" for k, v in vals.items())
-                         + ("   [defaults -- asked before this stage runs]" if later else "")))
+        if not vals:
+            continue
+        # A section whose questions have not been put to the user yet is NOT part of the
+        # configuration they are about to approve, and printing its values here reads as though it
+        # were -- someone sees `replicates=3` above a Start button and believes they chose it.
+        # Name the stage instead, and show the values when the question is actually asked.
+        if any(s in STAGE_SECTIONS.get(st, ()) for st in (pending or ())):
+            held.add(s)
+            continue
+        rows.append((s, ", ".join(f"{k}={v}" for k, v in vals.items())))
     w = max(len(k) for k, _ in rows)
-    return "\n".join(f"  {k.ljust(w)}  {v}" for k, v in rows)
+    out = "\n".join(f"  {k.ljust(w)}  {v}" for k, v in rows)
+    if held:
+        out += ("\n\n  Not settled yet: " + ", ".join(sorted(held))
+                + ".\n  You are asked about each of those immediately before its stage runs.")
+    return out
 
 
 # --------------------------------------------------------------------------------------- questions

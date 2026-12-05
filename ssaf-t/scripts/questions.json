@@ -305,6 +305,27 @@
    "phase": "cluster"
   },
   {
+   "key": "map.column",
+   "header": "Labels",
+   "title": "Which annotation should the map be built from?",
+   "round": 1,
+   "doc": "map",
+   "runtime": "Asked after the annotation and before the map, which is the only point where both answers exist. Offer the refined option ONLY when the annotated h5ad actually carries cellman_free_annotation -- check its obs columns first, and when it has only cellman_annotation say so in one line and do not present a choice that is not there. If the user picks the refined labels, also set map.revision to the revision directory cellman_interactive.py allocated for that refinement (revision_01, revision_02, ...), so its figures do not overwrite the autonomous run's.",
+   "default_label": {
+    "\"cellman_annotation\"": "The annotation as CeLLMan finalized it",
+    "\"cellman_free_annotation\"": "The refined annotation"
+   },
+   "default_why": "the labels the annotation run itself produced",
+   "alternatives": [
+    {
+     "value": "cellman_free_annotation",
+     "label": "The refined annotation",
+     "why": "the labels as changed in the interactive phase. cellman_annotation is left untouched either way, so the autonomous result stays on disk and can be mapped later without re-annotating"
+    }
+   ],
+   "phase": "map"
+  },
+  {
    "key": "filter.norm_f",
    "header": "Filter",
    "title": "Where should the density cut sit?",
