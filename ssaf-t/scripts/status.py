@@ -128,8 +128,22 @@ def report(run: Path, tail_n: int = 15) -> dict:
             for u in units:
                 rep["stages"].setdefault(u, {})["annotate"] = {"status": "died",
                                                               "error": "caller session ended without every output"}
-            rep["failed"].append({"unit": "all", "stage": "annotate", "error": "caller session ended",
-                                  "caller_result": ann["caller_result"], "log": str(cdir / "caller.jsonl")})
+            wrote = [u for u, v in per.items() if v["annotated_h5ad"]]
+            rep["failed"].append({
+                "unit": "all", "stage": "annotate", "error": "caller session ended",
+                "caller_result": ann["caller_result"], "log": str(cdir / "caller.jsonl"),
+                "units_with_output": wrote,
+                # Saying it ended is not enough to act on. The common case by far is a host whose
+                # CLI cannot run a headless session at all -- it dies in seconds, before writing
+                # anything -- and the answer to that one is not to launch it again.
+                "fix": ("read caller_result and the log first. If the session died at once and "
+                        "wrote nothing, this host cannot run a headless CLI session (an execution "
+                        "VM or sandbox whose login lives on the host machine is the usual cause); "
+                        "re-running launch_cellman.py will now say so outright. In that case do "
+                        "the annotation in your own session: spawn `annotate-lead` in the "
+                        "foreground with the prompt from `launch_cellman.py --dry-run`, and tell "
+                        "the user it is running here and that its questions will reach them "
+                        "directly. If instead it got some way in, the log says where.")})
     rep["annotation"] = ann
 
     # next action

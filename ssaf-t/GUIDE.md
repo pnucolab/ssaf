@@ -136,11 +136,47 @@ environment you assembled to get past an error is one whose output nobody has ch
 user cannot reproduce. A failure you report is recoverable; a run on an unverified environment
 looks like it worked.
 
-A missing **build prerequisite** is a different thing from a package version, and the script
-tells them apart for you. `git`, `uv` and a C++ compiler are not in the lock, do not affect any
-result, and without them nothing installs at all; preflight checks each one and prints the exact
-command for this machine. Still give that command to the user rather than running it: these
-need `sudo`, or open a system dialog, and they change the machine rather than this run.
+A missing **build prerequisite** is a different thing from a package version, and the two are
+yours to different degrees. `git`, `uv` and a C++ compiler are not in the lock and affect no
+result -- without them nothing installs at all, but which one you end up with changes no number
+in the output. Package versions are the opposite: they decide the output, which is why the lock
+exists and why you never choose one.
+
+So preflight hands you no command to relay for any of them. **A missing `git`, `uv` or C++
+compiler is installed**, from conda-forge into `~/.ssaf-t/toolchain`, no root, nothing touched
+outside the prefix. That path is verified on Linux x86_64, so let it run first rather than
+reaching for something of your own.
+
+**When it fails, the problem is yours, not the user's.** The script will have run out of what it
+was taught -- an architecture it has no package name for, no network to conda-forge, a macOS with
+no Command Line Tools -- and it says so, with a `facts` block: the platform and machine, which
+compilers and package managers are actually on PATH, what it tried, and the tail of the log. Work
+from those facts. Install a compiler however this machine allows, put it under the prefix rather
+than in the system, prove it works by compiling something trivial with it, then re-run the script
+with `CXX` set to it and carry on. Tell the user what you did in one line; do not stop and ask
+them to run it for you.
+
+### Where this has actually been run
+
+Say which of these you are on if something goes wrong, because they are not equally proven.
+
+| platform | state |
+|---|---|
+| Linux x86_64 | **verified end to end** -- install, every stage, both GPU and CPU paths |
+| Linux aarch64 | the pinned set resolves (137 packages); nothing has been run on one |
+| macOS arm64 | the pinned set resolves (137 packages); nothing has been run on one |
+| macOS x86_64 | resolves on **macOS 14 or newer only**. Below that `opencv-python-headless` has no wheel for Intel and the install stops saying so -- it is not a bug to work around, and unpinning it is the one thing not to do |
+| a host app with its own config dir (Qoka and the like) | the install follows `CLAUDE_CONFIG_DIR` / `CODEX_HOME` and was checked against a simulated one; no run on the real application |
+
+Nothing in that table is a reason not to try -- a platform that has not been run is not a platform
+known to fail, and every failure above stops with its reason rather than producing a wrong number.
+
+Two boundaries on that freedom, and they are the whole point of the distinction above. Solving a
+build prerequisite never means touching `requirements-lock.txt`, and never means installing a
+Python package to get past an error -- that is the other kind of problem, it does change results,
+and it is not yours. And on macOS with no Command Line Tools the script will already have opened
+Apple's installer dialog: if that is on screen, the user clicking Install is the fastest route and
+there is no need to invent one.
 
 Useful flags, only when the situation calls for one:
 

@@ -34,6 +34,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -76,10 +77,16 @@ print(json.dumps(out))
 
 # ------------------------------------------------------------------------------------------ output
 class Fail(SystemExit):
-    """One thing the user has to fix. The message is the whole report."""
+    """One thing that has to be fixed. The message is the whole report.
 
-    def __init__(self, what: str, fix: str = ""):
-        self.what, self.fix = what, fix
+    `facts` is for the failures nobody can write a fix line for in advance -- a platform this
+    script was never run on, a toolchain that does not exist for this architecture. The caller of
+    this script is an LLM; what it needs then is not a guess at the answer but what was tried and
+    what came back, so it can work the problem. Everything in `facts` is measured here, never
+    inferred."""
+
+    def __init__(self, what: str, fix: str = "", facts: dict | None = None):
+        self.what, self.fix, self.facts = what, fix, facts or {}
         super().__init__(1)
 
 
@@ -111,22 +118,187 @@ def have_gpu() -> bool:
     return run(["nvidia-smi", "-L"]).returncode == 0
 
 
-def cxx_fix() -> str:
-    """How to get a C++ compiler on this machine. Platform-specific, because the generic advice is
-    wrong on two of the three: `apt install build-essential` does nothing on macOS, and
-    `xcode-select` does not exist on Linux."""
-    if sys.platform == "darwin":
-        return "xcode-select --install   (Apple's command-line tools, then re-run this script)"
-    conda = ("without root: micromamba create -y -p ~/.ssaf-t/toolchain -c conda-forge "
-             "gxx_linux-64, then re-run with CXX=~/.ssaf-t/toolchain/bin/x86_64-conda-linux-gnu-g++")
-    for mgr, cmd in (("apt", "sudo apt install build-essential"),
-                     ("dnf", "sudo dnf install gcc-c++"),
-                     ("yum", "sudo yum install gcc-c++"),
-                     ("zypper", "sudo zypper install gcc-c++"),
-                     ("pacman", "sudo pacman -S gcc")):
-        if shutil.which(mgr):
-            return f"{cmd}   -- or, {conda}"
-    return conda
+# conda-forge's toolchain, per platform. The package name carries the architecture, so a single
+# hard-coded "gxx_linux-64" is wrong on an aarch64 machine -- which is what an Apple-silicon VM or
+# an ARM server is. The binary it installs is prefixed by the target triple, so it is found by
+# glob rather than by guessing the triple.
+CONDA_CXX = {
+    ("linux", "x86_64"):  ("gxx_linux-64", "*-g++"),
+    ("linux", "aarch64"): ("gxx_linux-aarch64", "*-g++"),
+    ("linux", "arm64"):   ("gxx_linux-aarch64", "*-g++"),
+    ("darwin", "x86_64"): ("clangxx_osx-64", "*-clang++"),
+    ("darwin", "arm64"):  ("clangxx_osx-arm64", "*-clang++"),
+}
+
+MICROMAMBA_URL = "https://micro.mamba.pm/api/micromamba/{plat}/latest"
+MICROMAMBA_PLATFORM = {
+    ("linux", "x86_64"): "linux-64", ("linux", "aarch64"): "linux-aarch64",
+    ("linux", "arm64"): "linux-aarch64",
+    ("darwin", "x86_64"): "osx-64", ("darwin", "arm64"): "osx-arm64",
+}
+
+
+def _plat() -> tuple[str, str]:
+    m = platform.machine().lower()
+    return sys.platform, {"amd64": "x86_64", "aarch64": "aarch64", "arm64": "arm64"}.get(m, m)
+
+
+def apple_clang() -> str | None:
+    """A compiler Apple already installed but did not put on PATH.
+
+    `xcode-select --install` leaves clang++ under the Command Line Tools or inside Xcode, and a
+    shell that has never been told about it finds nothing on PATH. Worth looking before deciding
+    the machine has no compiler and installing a second one."""
+    if sys.platform != "darwin":
+        return None
+    r = run(["xcode-select", "-p"], None, check=False)
+    roots = [Path(r.stdout.strip())] if r.returncode == 0 and r.stdout.strip() else []
+    roots += [Path("/Library/Developer/CommandLineTools"),
+              Path("/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain")]
+    for root in roots:
+        for c in (root / "usr" / "bin" / "clang++", root / "Toolchains" /
+                  "XcodeDefault.xctoolchain" / "usr" / "bin" / "clang++"):
+            if c.is_file() and os.access(c, os.X_OK):
+                return str(c)
+    return None
+
+
+def mamba_cli(prefix: Path, log: Path) -> str | None:
+    """A conda-family executable, fetching micromamba into the prefix if there is none.
+
+    micromamba is one static binary with no installer and no root, which is why it is the one
+    worth fetching: the alternative is asking the user to install a package manager so that we
+    can install a compiler so that we can install SSAF-T."""
+    for name in ("micromamba", "mamba", "conda"):
+        found = shutil.which(name)
+        if found:
+            return found
+    env_exe = os.environ.get("MAMBA_EXE")
+    if env_exe and Path(env_exe).exists():
+        return env_exe
+    plat = MICROMAMBA_PLATFORM.get(_plat())
+    if not plat:
+        return None
+    dest = prefix / "bin" / "micromamba"
+    if dest.exists():
+        return str(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    url = MICROMAMBA_URL.format(plat=plat)
+    say(f"[1/5] fetching micromamba from {url} to build a compiler")
+    try:
+        import tarfile
+        import urllib.request
+        with urllib.request.urlopen(url, timeout=120) as r, \
+                tempfile.NamedTemporaryFile(suffix=".tar.bz2", delete=False) as fh:
+            shutil.copyfileobj(r, fh)
+            tmp = Path(fh.name)
+        with tarfile.open(tmp, "r:bz2") as tf:
+            member = tf.extractfile("bin/micromamba")
+            if member is None:
+                return None
+            dest.write_bytes(member.read())
+        tmp.unlink(missing_ok=True)
+        dest.chmod(0o755)
+        return str(dest)
+    except Exception as e:                                        # noqa: BLE001
+        with open(log, "a") as fh:
+            fh.write(f"micromamba fetch failed: {e}\n")
+        return None
+
+
+def cxx_facts(prefix: Path, log: Path) -> dict:
+    """What is true about this machine's compiler situation, measured now.
+
+    Handed to the caller when the known-good route fails, because at that point this script has
+    run out of things it was taught and the caller has not."""
+    tail = ""
+    if log.exists():
+        tail = "\n".join(log.read_text(errors="ignore").splitlines()[-25:])
+    osname, arch = _plat()
+    return {
+        "platform": osname,
+        "machine": platform.machine(),
+        "python": sys.version.split()[0],
+        "compilers_on_path": {c: shutil.which(c) for c in ("c++", "g++", "clang++", "cc", "gcc")},
+        "CXX_env": os.environ.get("CXX"),
+        "package_managers_on_path": {m: shutil.which(m) for m in
+                                     ("micromamba", "mamba", "conda", "pixi", "brew", "apt",
+                                      "dnf", "yum", "zypper", "pacman", "xcode-select")},
+        "tried_conda_package": (CONDA_CXX.get((osname, arch)) or [None])[0],
+        "tried_micromamba_platform": MICROMAMBA_PLATFORM.get((osname, arch)),
+        "toolchain_prefix": str(prefix / "toolchain"),
+        "toolchain_prefix_exists": (prefix / "toolchain").exists(),
+        "log_tail": tail,
+    }
+
+
+def conda_install(prefix: Path, log: Path, packages: list[str]) -> bool:
+    """Put conda-forge packages into the prefix's own toolchain environment.
+
+    One environment for every build prerequisite, so a second one costs a solve and not another
+    copy of a package manager. Nothing goes outside the prefix and nothing needs root."""
+    mamba = mamba_cli(prefix, log)
+    if not mamba:
+        return False
+    toolchain = prefix / "toolchain"
+    verb = "install" if (toolchain / "conda-meta").is_dir() else "create"
+    return run([mamba, verb, "-y", "-p", str(toolchain), "-c", "conda-forge", *packages],
+               log, check=False).returncode == 0
+
+
+def find_tool(name: str, prefix: Path) -> str | None:
+    """A build tool on PATH, or the copy this script installed into its own prefix.
+
+    PATH alone is not enough in a later session. A host application may hand its extensions a
+    deliberately narrow PATH -- Qoka prepends only its own directories and drops the login shell's
+    -- so a `uv` that was fetched into the prefix on install day is invisible the next time, and
+    `--repair` would fail on a machine where everything is in fact present."""
+    found = shutil.which(name)
+    if found:
+        return found
+    cand = prefix / "toolchain" / "bin" / name
+    return str(cand) if cand.exists() else None
+
+
+def install_tool(name: str, prefix: Path, log: Path) -> str | None:
+    """A build prerequisite that is simply a program, fetched rather than described to the user.
+
+    `git` and `uv` are in the same class as the compiler: needed to build, irrelevant to any
+    number in the output. Handing someone a `curl ... | sh` line is the framework stopping one
+    step short of its job."""
+    hit = prefix / "toolchain" / "bin" / name
+    if hit.exists():
+        return str(hit)
+    say(f"[1/5] {name} is not on PATH; installing it into {prefix / 'toolchain'} (no root)")
+    if not conda_install(prefix, log, [name]):
+        return None
+    return str(hit) if hit.exists() else None
+
+
+def install_cxx(prefix: Path, log: Path) -> str | None:
+    """Install a C++ compiler for this machine, without root, and return its path.
+
+    Nothing here is handed to the user to paste. A compiler is a build prerequisite, not a
+    package version -- it does not change a single number in the output -- so installing one
+    into our own prefix is the framework doing its job, not it taking a liberty with the
+    environment. It goes under the prefix, not into the system, so nothing outside is touched."""
+    found = apple_clang()
+    if found:
+        say(f"[1/5] using the compiler Apple already installed: {found}")
+        return found
+    spec = CONDA_CXX.get(_plat())
+    if not spec:
+        return None
+    package, pattern = spec
+    toolchain = prefix / "toolchain"
+    hit = sorted(toolchain.glob(f"bin/{pattern}"))
+    if not hit:
+        say(f"[1/5] no C++ compiler on this machine; installing {package} into {toolchain} "
+            f"(a few minutes, no root, nothing outside the prefix)")
+        if not conda_install(prefix, log, [package]):
+            return None
+        hit = sorted(toolchain.glob(f"bin/{pattern}"))
+    return str(hit[0]) if hit else None
 
 
 def have_cxx() -> bool:
@@ -139,14 +311,56 @@ def have_cxx() -> bool:
     return any(shutil.which(c) for c in ("c++", "g++", "clang++"))
 
 
-def preflight(gpu: bool, dataset: Path | None) -> dict:
-    for tool, fix in (("git", "install git from your distribution's packages"),
-                      ("uv", "curl -LsSf https://astral.sh/uv/install.sh | sh")):
-        if not shutil.which(tool):
-            raise Fail(f"{tool} is not on PATH", fix)
+def preflight(gpu: bool, dataset: Path | None, prefix: Path, log: Path) -> dict:
+    for tool in ("git", "uv"):
+        if shutil.which(tool):
+            continue
+        got = install_tool(tool, prefix, log)
+        if not got:
+            raise Fail(f"{tool} is not on PATH and could not be installed",
+                       f"a build prerequisite, so this one is yours: {tool} affects no result, "
+                       f"and how this machine gets it is your call. Put it under {prefix}, or use "
+                       f"whatever package manager the facts below show is available, then re-run "
+                       f"this script. Do not change any Python package version to work around it.",
+                       cxx_facts(prefix, log))
+        # Everything after this looks the tool up through PATH, including uv's own subprocesses.
+        os.environ["PATH"] = f"{Path(got).parent}{os.pathsep}{os.environ.get('PATH', '')}"
+        say(f"[1/5] {tool}: {got}")
     if not have_cxx():
-        raise Fail("no C++ compiler was found (c++, g++ or clang++); installing SSAF-T compiles "
-                   "its extension, so the build cannot start", cxx_fix())
+        # Install it rather than printing the command. A compiler is a build prerequisite that
+        # affects no result, so there is nothing for the user to decide here, and handing them a
+        # line to paste is the framework giving up halfway.
+        cxx = install_cxx(prefix, log)
+        if not cxx:
+            if sys.platform == "darwin":
+                # The last resort on macOS is Apple's own installer, and it is a GUI dialog. Open
+                # it here rather than printing the command: the user clicks Install, which is the
+                # only part of this that genuinely needs them.
+                run(["xcode-select", "--install"], log, check=False)
+                raise Fail("no C++ compiler was found, and conda-forge's could not be installed",
+                           "macOS has just been asked to install Apple's Command Line Tools -- a "
+                           "system dialog should be on screen. Tell the user to click Install, "
+                           "and re-run this script once it finishes; nothing already done is "
+                           "lost. If no dialog appeared, or they would rather not, the facts "
+                           "below are yours to work from -- a compiler is a build prerequisite "
+                           "and how you get one is your call.",
+                           cxx_facts(prefix, log))
+            raise Fail("no C++ compiler was found, and the route this script knows -- "
+                       "conda-forge's toolchain, installed into its own prefix -- did not work "
+                       "here",
+                       "work this one out from the facts below rather than reporting it. A "
+                       "compiler is a build prerequisite: it changes no number in the output, so "
+                       "how you get one is your call, unlike package versions. Install it under "
+                       f"{prefix} rather than into the system, prove it works by compiling "
+                       "something trivial with it, then re-run this script with CXX set to it. "
+                       "Do not touch requirements-lock.txt or install any Python package to get "
+                       "past this -- that is the other kind of problem and it is not yours.",
+                       cxx_facts(prefix, log))
+        os.environ["CXX"] = cxx                 # build_env copies os.environ, so meson sees it
+        cc = cxx.replace("clang++", "clang").replace("g++", "gcc")
+        if shutil.which(cc) or Path(cc).exists():
+            os.environ.setdefault("CC", cc)
+        say(f"[1/5] C++ compiler: {cxx}")
     if gpu and not have_gpu():
         raise Fail("no NVIDIA GPU is visible (nvidia-smi found nothing)",
                    "install the CUDA 13 driver, or re-run with --no-gpu to build a CPU-only "
@@ -243,7 +457,7 @@ def write_constraints(pins: list[str], path: Path) -> Path | None:
 
 
 def build_env(prefix: Path, src: Path, gpu: bool, avx512: bool, log: Path) -> Path:
-    uv = shutil.which("uv")
+    uv = find_tool("uv", prefix)
     venv = prefix / "env"
     py = venv / "bin" / "python"
     if not py.exists():
@@ -328,6 +542,10 @@ def wire(host: str, base: Path, src: Path, venv: Path, copy: bool, log: Path) ->
 
     if host == "claude":
         sk, ag, suffix = base / "skills", base / "agents", ".md"
+    elif os.environ.get("CODEX_HOME"):
+        # CODEX_HOME is the config directory itself, so skills and agents sit directly inside it.
+        # Verified against Qoka, which registers CODEX_HOME/skills; agents is its sibling.
+        sk, ag, suffix = base / "skills", base / "agents", ".toml"
     else:                                   # codex keeps skills and agents in two different trees
         sk, ag, suffix = base / ".agents" / "skills", base / ".codex" / "agents", ".toml"
 
@@ -343,6 +561,11 @@ def wire(host: str, base: Path, src: Path, venv: Path, copy: bool, log: Path) ->
     for name in CELLMAN_AGENTS:
         _link(cm / "agents" / (name + suffix), ag / (name + suffix), copy)
         out["agents"].append(name)
+        # The same reason skill_md exists. A session that cannot SPAWN an agent -- because its
+        # registry was frozen before the install, or because it is not the session the agents were
+        # installed into at all, which is what a hosted app with a separate execution server looks
+        # like -- can still READ the agent's instructions and carry them out itself.
+        out.setdefault("agent_md", {})[name] = str((ag / (name + suffix)).resolve())
 
     if host == "codex":
         # The annotation reaches the KG over the network, and a codex workspace-write sandbox denies
@@ -365,11 +588,25 @@ def claude_cli() -> str | None:
     """The Claude Code executable, or None. NOT just `shutil.which("claude")`: inside the VS Code
     extension the binary is the extension's own and is never put on PATH -- the session exports its
     path as CLAUDE_CODE_EXECPATH instead. Asking PATH alone answers "no Claude Code here" on a
-    machine that is running Claude Code at that moment."""
+    machine that is running Claude Code at that moment.
+
+    A host application may also keep its own copy outside PATH entirely. Qoka puts it in
+    ~/.qoka/bin/claude beside the config directory it points CLAUDE_CONFIG_DIR at, so that sibling
+    is worth looking at before giving up -- derived from the variable rather than hard-coded, so
+    the same reasoning holds for the next application that does this."""
     exe = os.environ.get("CLAUDE_CODE_EXECPATH")
     if exe and Path(exe).exists():
         return exe
-    return shutil.which("claude")
+    found = shutil.which("claude")
+    if found:
+        return found
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+    if cfg:
+        for name in ("claude", "claude.exe"):
+            cand = Path(cfg).expanduser().parent / "bin" / name
+            if cand.exists():
+                return str(cand)
+    return None
 
 
 def detect_host() -> tuple[str, str]:
@@ -460,7 +697,7 @@ def verify(venv: Path, src: Path, gpu: bool) -> dict:
     return rep
 
 
-def repair_env(py: Path, src: Path, log: Path) -> dict:
+def repair_env(py: Path, src: Path, log: Path, prefix: Path) -> dict:
     """Put every drifted package back to the lock's version.
 
     This is the framework repairing itself, and it exists because the alternative is a user being
@@ -469,7 +706,11 @@ def repair_env(py: Path, src: Path, log: Path) -> dict:
     drift = version_drift(py, src)
     if not drift:
         return {}
-    uv = shutil.which("uv")
+    uv = find_tool("uv", prefix)
+    if not uv:
+        raise Fail("uv is needed to repair the environment and was not found",
+                   f"it is not on PATH and not in {prefix / 'toolchain' / 'bin'}; re-run this "
+                   f"script without --repair, which installs it")
     pins = [f"{n}=={want}" for n, (_got, want) in sorted(drift.items())]
     say(f"repairing {len(pins)} package(s) to the verified lock: "
         + ", ".join(pins[:6]) + (" ..." if len(pins) > 6 else ""))
@@ -568,10 +809,26 @@ def main():
     # ~/.agents/skills + ~/.codex/agents for codex and the other agents-compatible hosts. A
     # repository-local .claude/ or .agents/ only ties the skill to one directory, so project scope
     # has to be asked for.
+    # ...and ~/.claude is only the DEFAULT home for them. Claude Code reads CLAUDE_CONFIG_DIR
+    # when it is set, and a host application may well set it: Qoka points every Claude it starts
+    # at ~/.qoka/claude, so skills written to ~/.claude there are installed into a directory
+    # nothing ever reads, and the session never sees them however many times it is restarted.
+    # The same holds for CODEX_HOME. Honour them, and say which one was used -- a skill that is
+    # on disk but invisible is the hardest kind of failure to recognise.
     if host == "claude":
-        base = (Path.home() if a.scope == "user" else a.workdir) / ".claude"
+        cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+        if a.scope == "user" and cfg_dir:
+            base = Path(cfg_dir).expanduser()
+            say(f"host config dir: {base} (CLAUDE_CONFIG_DIR, not ~/.claude)")
+        else:
+            base = (Path.home() if a.scope == "user" else a.workdir) / ".claude"
     else:
-        base = Path.home() if a.scope == "user" else a.workdir
+        codex_home = os.environ.get("CODEX_HOME")
+        if a.scope == "user" and codex_home:
+            base = Path(codex_home).expanduser()
+            say(f"host config dir: {base} (CODEX_HOME)")
+        else:
+            base = Path.home() if a.scope == "user" else a.workdir
 
     prefix = a.prefix.expanduser().resolve()
     prefix.mkdir(parents=True, exist_ok=True)
@@ -586,7 +843,7 @@ def main():
                 raise Fail(f"no environment at {venv}", "run this script without --repair")
             if record.exists():
                 src = Path(json.loads(record.read_text())["source"])
-            fixed = repair_env(venv / "bin" / "python", src, log)
+            fixed = repair_env(venv / "bin" / "python", src, log, prefix)
             rep = verify(venv / "bin" / "python", src, gpu)
             if a.json:
                 print(json.dumps({"ok": True, "repaired": fixed, "report": rep}, indent=1))
@@ -620,7 +877,7 @@ def main():
                       f"  skill     : {info.get('skill_md', '(unknown -- re-run without --check)')}\n",
                       flush=True)
             return
-        env_info = preflight(gpu, a.dataset)
+        env_info = preflight(gpu, a.dataset, prefix, log)
         src = get_source(prefix, a.ssaft_source, log)
         venv = build_env(prefix, src, gpu, env_info["avx512"], log)
         wiring = wire(host, base, src, venv, a.copy, log)
@@ -642,9 +899,15 @@ def main():
         ready(a.dataset, venv, src, wiring, host)
     except Fail as e:
         msg = {"ok": False, "problem": e.what, "fix": e.fix, "log": str(log)}
-        print(json.dumps(msg, indent=1) if a.json
-              else f"\nPROBLEM  {e.what}\nFIX      {e.fix or 'see the log'}\nLOG      {log}",
-              file=sys.stderr, flush=True)
+        if e.facts:
+            msg["facts"] = e.facts
+        if a.json:
+            out = json.dumps(msg, indent=1)
+        else:
+            out = f"\nPROBLEM  {e.what}\nFIX      {e.fix or 'see the log'}\nLOG      {log}"
+            if e.facts:
+                out += "\nFACTS    " + json.dumps(e.facts, indent=1).replace("\n", "\n         ")
+        print(out, file=sys.stderr, flush=True)
         raise
 
 

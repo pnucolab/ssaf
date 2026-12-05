@@ -15,6 +15,8 @@
   "runtime": "present when the options cannot be written here because they come from the dataset, the host or a lookup. Its text says where they come from; 'alternatives' is then absent or partial.",
   "phase": "'setup' (the default) is asked before anything runs. 'after-annotation' cannot be: its options are the annotation's own labels, which do not exist until the annotation has finished.",
   "answered_by": "the answer keys this question's answer is written under, when they are not its own 'key': the tissue question is keyed species_organ and writes species + organ. It does NOT stop the question being asked -- only answers.json '_asked' does, and that is keyed by 'key'.",
+  "ask_after": "this question may not be asked in the same call as the question id it names, and appears only after that one is in '_asked'. Used where both write the same answer key, so that the second answer cannot overwrite the first.",
+  "id": "a question's identity in '_asked', when it is not its 'key'. Two questions write segment.nuclei_source -- whether a segmenter runs, and which one -- so the second carries an id and the two retire independently.",
   "_asked": "answers.json carries a '_asked' list of question keys already put to the user. Append a question's 'key' to it when you ask it, whatever the user answered. It is the only thing that retires a question, so every question is asked exactly once and none is settled behind the user's back; a value that came from the request, the dataset or a platform default is option 1, not a reason to stay silent."
  },
  "questions": [
@@ -382,17 +384,17 @@
    "title": "What should seed the cells -- and should cells be cut at all?",
    "round": 5,
    "doc": "segment",
-   "runtime": "The segmentation is a watershed SEEDED BY NUCLEI, so this question is where the nuclei come from. Read references/nuclei.md before rendering it. Option 1 follows what inspect.json found: 'vendor' where the platform ships nuclei (Xenium, Stereo-seq, CosMx), 'cellpose' where it does not (Visium HD, MERSCOPE). Offer at most four: option 1, running a segmenter (when that is not option 1), a polygon file, and mapping only. ALL THREE of cellpose / stardist / mesmer are supported on EVERY platform -- take whichever the user names through Other, including on a platform whose own nuclei are the default, and accept a nucleus diameter in micrometres or a model name the same way. Running one installs it into its own environment and takes minutes of downloading the first time; say that it is installing. Baysor is NOT an option and cannot be made one: it segments cells from transcripts and yields no nuclei, so it cannot seed this watershed. For 'file', ask for the polygon file (parquet / geojson / csv with a WKT 'geometry' column) through Other and say which pixel frame it must be in -- the H&E for Visium HD, the mosaic image for MERSCOPE.",
+   "runtime": "The segmentation is a watershed SEEDED BY NUCLEI, so this question is where the nuclei come from. Read references/nuclei.md before rendering it. Option 1 follows what inspect.json found: 'vendor' where the platform ships nuclei (Xenium, Stereo-seq, CosMx), 'cellpose' where it does not (Visium HD, MERSCOPE). Offer at most four: option 1, running a segmenter (when that is not option 1), a polygon file, and mapping only. ALL THREE of cellpose / stardist / mesmer are supported on EVERY platform. Do NOT pick one here: this question settles only WHETHER a segmenter runs, and the next question asks which. A user who names a segmenter through Other on a platform whose own nuclei are the default is choosing to run one, and still gets that next question; a nucleus diameter in micrometres or a model name is accepted through Other the same way. Running one installs it into its own environment and takes minutes of downloading the first time; say that it is installing. Baysor is NOT an option and cannot be made one: it segments cells from transcripts and yields no nuclei, so it cannot seed this watershed. For 'file', ask for the polygon file (parquet / geojson / csv with a WKT 'geometry' column) through Other and say which pixel frame it must be in -- the H&E for Visium HD, the mosaic image for MERSCOPE.",
    "default_label": {
     "\"vendor\"": "Use the nuclei the platform ships",
-    "\"cellpose\"": "Run Cellpose on the morphology image"
+    "\"cellpose\"": "Run a nucleus segmentation on the morphology image"
    },
    "default_why": "",
    "alternatives": [
     {
      "value": "cellpose",
      "label": "Run a nucleus segmentation",
-     "why": "Cellpose is installed into the environment and run on the morphology image; its polygons then seed the watershed. Name StarDist or Mesmer in Other instead, or give an expected nucleus diameter in micrometres"
+     "why": "a segmenter is installed into its own environment and run on the morphology image; its polygons then seed the watershed. WHICH segmenter is the next question -- Cellpose, StarDist and Mesmer are all supported here"
     },
     {
      "value": "file",
@@ -403,6 +405,42 @@
      "value": "none",
      "label": "Map only, no cells",
      "why": "stop at the cell-type map. The map is the result on its own, and cells can be cut later from the same store without re-running anything before it"
+    }
+   ],
+   "phase": "segment"
+  },
+  {
+   "key": "segment.nuclei_source",
+   "id": "segment.segmenter",
+   "ask_after": "segment.nuclei_source",
+   "header": "Segmenter",
+   "title": "Which nucleus segmenter should run?",
+   "round": 5,
+   "ask_when": {
+    "segment.nuclei_source": [
+     "cellpose",
+     "stardist",
+     "mesmer"
+    ]
+   },
+   "doc": "segment",
+   "runtime": "Only reached once the previous answer chose to run a segmenter, so never offer 'vendor', 'file' or 'none' here -- those are that question's answers, not this one's. Each runs in its OWN environment, built on first use: say that the first run of whichever they pick spends minutes downloading it. Before offering Mesmer, check whether ~/.deepcell/models/MultiplexSegmentation-9.tar.gz exists; when it does not, say in its description that Mesmer cannot currently fetch its weights at all and that picking it will stop the run. Recommend Cellpose or StarDist, which were both measured working end to end and need no account. Offer Mesmer as a real choice only when that file is there. Read references/nuclei.md for what separates them. A nucleus diameter in micrometres or a model name comes through Other and is written to segment.nuclei_diameter_um or segment.nuclei_model, not to this key.",
+   "default_label": {
+    "\"cellpose\"": "Cellpose",
+    "\"stardist\"": "StarDist",
+    "\"mesmer\"": "Mesmer"
+   },
+   "default_why": "the segmenter this project's own runs used (MOSTA ssDNA, MERFISH liver), and the one that needs no extra model weights",
+   "alternatives": [
+    {
+     "value": "stardist",
+     "label": "StarDist",
+     "why": "star-convex shapes, which suits round, densely packed nuclei. Brings TensorFlow, so it is installed well away from the pinned CUDA stack"
+    },
+    {
+     "value": "mesmer",
+     "label": "Mesmer",
+     "why": "DeepCell's nucleus model, trained on tissue imaging rather than cell culture. CURRENTLY UNAVAILABLE unless its weights are already on this machine: DeepCell has closed both download routes (the public S3 bucket answers 403, the token API answers 405), and no account gets past that. The stage refuses to start rather than install a gigabyte and fail"
     }
    ],
    "phase": "segment"

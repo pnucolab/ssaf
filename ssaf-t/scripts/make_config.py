@@ -281,17 +281,30 @@ def resolve_questions(inspect: dict, answers: dict, phase: str = "setup") -> dic
 
     for q in QUESTIONS["questions"]:
         key = q["key"]
+        # Two questions may write the SAME answer key and still be two questions -- the nuclei source
+        # settles whether a segmenter runs at all, and the follow-up settles which one. 'id' keeps
+        # them apart in `_asked`, so answering one does not retire the other.
+        qid = q.get("id", key)
         if q.get("phase", "setup") != phase:
             continue
         # `applies` is the one remaining reason a question does not appear, and it is not a skip:
         # ask_when encodes the questions that have no meaning in this configuration -- the 2D/3D
         # frame on a platform that only does 2D, the 3D watershed's seed plane in a 2D run, a size
         # cap in the unit of the other dimension, segmentation parameters when segmentation is off.
-        if key in asked or not applies(q, cfg):
+        # 'ask_after' is a hard ordering: this question may not share an AskUserQuestion call with
+        # the one it names, because both write the same answer key and the later write would silently
+        # overwrite the earlier. It appears only once that question has been asked and recorded.
+        if q.get("ask_after") and q["ask_after"] not in asked:
+            continue
+        if qid in asked or not applies(q, cfg):
             continue
         default, is_cfg_key = dig(cfg, key)
         item = {"key": key, "header": q["header"], "title": q["title"],
                 "doc_url": base + DEFAULTS["docs"][q["doc"]] if q.get("doc") else None}
+        if qid != key:
+            # The caller records what it asked under this, not under 'key': two questions share the
+            # key, and recording the key would retire both and leave the second asked forever.
+            item["id"] = qid
         if q.get("runtime"):
             item["runtime"] = q["runtime"]
 

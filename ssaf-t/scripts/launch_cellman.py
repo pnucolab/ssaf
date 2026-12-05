@@ -6,9 +6,15 @@ Standard library only: run it with any python3.
     launch_cellman.py --config RUN_DIR/run.json [--prefix DIR] [--host claude|codex]
                       [--model M] [--dry-run]
 
-Why a separate session: the SSAF-T orchestrator must not be CeLLMan's caller, because a subagent
-cannot spawn further agents and the annotation is itself an ensemble of them. This starts a headless
-caller, whose only job is to spawn one annotation agent per dataset and wait.
+Why a separate session: the annotation runs for hours and the SSAF-T orchestrator is talking to
+someone. Holding that conversation open for the whole run, with the ensemble's logs going through
+it, is the cost this avoids -- not a limit on nesting, since an agent can spawn further agents.
+This starts a headless caller, whose only job is to spawn one annotation agent per dataset and wait.
+
+Where a headless session cannot run at all -- an execution VM or container whose CLI has never been
+logged in, the credentials being on the user's own machine -- this script refuses before it starts
+anything and says so, and the orchestrator does the annotation in its own session instead. See
+FALLBACK below.
 
 **The prompt names no agent, on purpose.** `/annotate-mode` means `annotate-lead`, which spawns three
 `annotate-expert` judges and adjudicates them per cell type. Naming an agent in the prompt overrides
@@ -110,7 +116,29 @@ def find_helper(prefix: Path, override: Path | None) -> Path:
     return helper
 
 
-def build_prompt(cfg: dict, run_dir: Path, host: str, helper: Path, units: list[str]) -> str:
+IN_SESSION = """
+## Where CeLLMan is
+
+The helper is {helper}. Use that path, and give it to every agent you spawn. Do NOT search for it:
+the data directories hold millions of files and a `find` over them does not finish.
+
+## This is NOT a headless session
+
+You are running inside the conversation with the person who started this run, because this machine
+could not start a separate one. Two things follow.
+
+**Spawn every agent with `run_in_background: false`** and do not end your turn until it has
+returned. A background agent does not hold the turn open, and the dataset would fail with nothing
+written.
+
+**There is no relay here -- ask the person.** Do not write to questions/ and do not wait on
+answers/: nothing polls them in this mode, and the one human who could answer is reading what you
+write. Ask them directly, in English, and carry on with their answer.
+"""
+
+
+def build_prompt(cfg: dict, run_dir: Path, host: str, helper: Path, units: list[str],
+                 in_session: bool = False) -> str:
     ann = cfg["annotate"]
     ref = ann.get("reference_h5ad")
     skill = "annotate-reference-mode" if ref else "annotate-mode"
@@ -165,8 +193,42 @@ def build_prompt(cfg: dict, run_dir: Path, host: str, helper: Path, units: list[
     if int(ann.get("replicates", 3)) != 3:
         lines.append(f"- replicates     : {int(ann['replicates'])}")
     lines.append(f"- note           : {'; '.join(note)}")
+    if in_session:
+        # The skill invocation is dropped: in this mode the caller IS the session reading this, and
+        # it either spawns annotate-lead or follows the agent's own instructions.
+        lines[0] = lines[0][len(head):]
+        return "\n".join(lines) + "\n" + IN_SESSION.format(helper=helper)
     return "\n".join(lines) + "\n" + AUTONOMY.format(
         helper=helper, relay=HERE / "relay.py", cdir=run_dir / "cellman")
+
+
+FALLBACK = (
+    "Do the annotation in your own session instead: spawn the `annotate-lead` agent in the "
+    "FOREGROUND with the prompt from `launch_cellman.py --in-session` (not --dry-run, whose "
+    "prompt tells its reader to put questions through a relay nobody is watching), wait for it, "
+    "then carry on. This is the same work by the same agent -- what is "
+    "missing here is only a second session to run it in, so nothing about the annotation changes. "
+    "Tell the user that the run is happening in this conversation and will take a while, and that "
+    "its questions will come to them directly rather than through the relay."
+)
+
+
+def headless_works(exe: str, host: str) -> tuple[bool, str]:
+    """Can this machine actually run a headless session? Asks it to, which is the only honest test.
+
+    Checked rather than assumed because the failure it catches is silent: the launch succeeds, the
+    session dies on a login prompt, and nothing downstream notices."""
+    cmd = ([exe, "-p", "Reply with exactly: READY", "--output-format", "text"] if host == "claude"
+           else [exe, "exec", "--skip-git-repo-check", "Reply with exactly: READY"])
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180,
+                           stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return False, "the probe session did not answer within 180 s"
+    except OSError as e:
+        return False, f"{type(e).__name__}: {e}"
+    out = (r.stdout or "") + (r.stderr or "")
+    return ("READY" in out and r.returncode == 0), out.strip()[-700:]
 
 
 def main():
@@ -178,6 +240,11 @@ def main():
     ap.add_argument("--helper", type=Path, default=None, help="CeLLMan scripts/helper.py, if not the "
                                                               "one the installation records")
     ap.add_argument("--host", choices=["claude", "codex"], default=None)
+    ap.add_argument("--in-session", action="store_true",
+                    help="print the prompt for running the annotation in the calling session "
+                         "instead of a headless one, and start nothing")
+    ap.add_argument("--no-probe", action="store_true",
+                    help="skip the check that a headless session can actually start here")
     ap.add_argument("--model", default=None)
     ap.add_argument("--dry-run", action="store_true", help="print the prompt and the command, start nothing")
     a = ap.parse_args()
@@ -205,6 +272,11 @@ def main():
             pass
 
     helper = find_helper(a.prefix.expanduser(), a.helper)
+    if a.in_session:
+        # Just print the prompt for a caller that will run the annotation itself. Nothing is
+        # started and no state is touched, so this is safe to call at any point.
+        print(build_prompt(cfg, run_dir, host, helper, units, in_session=True))
+        return
     prompt = build_prompt(cfg, run_dir, host, helper, units)
     if not a.dry_run:
         (cdir / "prompt.md").write_text(prompt)
@@ -215,6 +287,16 @@ def main():
         # PATH alone fails to launch the annotation on a machine that is running Claude Code.
         exe = os.environ.get("CLAUDE_CODE_EXECPATH")
         exe = exe if exe and Path(exe).exists() else shutil.which("claude")
+        if not exe:
+            # A host application may keep its own CLI outside PATH. Qoka's sits beside the config
+            # directory it sets CLAUDE_CONFIG_DIR to, so derive it from that rather than deciding
+            # there is no Claude on a machine that is running one.
+            cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+            for name in ("claude", "claude.exe") if cfg else ():
+                cand = Path(cfg).expanduser().parent / "bin" / name
+                if cand.exists():
+                    exe = str(cand)
+                    break
         # Agent spawns the lead; SendMessage is how the lead reaches its judges. Without SendMessage
         # the lead cannot run its ensemble at all.
         cmd = [exe or "claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
@@ -230,8 +312,23 @@ def main():
         if a.model:
             cmd[2:2] = ["-m", a.model]
     if exe is None:
-        raise SystemExit(json.dumps({"ok": False, "error": f"the {host} executable was not found "
-                                     f"(not on PATH, and no CLAUDE_CODE_EXECPATH)"}))
+        raise SystemExit(json.dumps(
+            {"ok": False, "error": f"the {host} executable was not found "
+                                   f"(not on PATH, and no CLAUDE_CODE_EXECPATH)",
+             "fallback": FALLBACK}))
+
+    # The binary existing is not the same as a headless session being able to run. On a machine
+    # where the CLI has never been logged in -- an execution VM or sandbox whose credentials live
+    # on the host, which is the normal shape of a hosted runner -- `claude -p` exits immediately
+    # asking to log in. Without this probe the launch "succeeds", state.json says annotate is
+    # running, and the run sits there forever having done nothing: `status.py` does not even check
+    # liveness for this stage. One cheap turn is worth that.
+    if not a.no_probe:
+        ok, detail = headless_works(exe, host)
+        if not ok:
+            raise SystemExit(json.dumps(
+                {"ok": False, "error": f"{exe} cannot run a headless session here",
+                 "detail": detail, "fallback": FALLBACK}))
 
     if a.dry_run:
         print(json.dumps({"ok": True, "dry_run": True, "host": host, "units": units,

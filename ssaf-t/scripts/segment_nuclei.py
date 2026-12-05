@@ -54,6 +54,29 @@ os.environ.setdefault("NUMPY_MADVISE_HUGEPAGE", "0")
 #   deepcell  declares requires_python <3.11, so Mesmer CANNOT live in the 3.11 environment the
 #             pipeline uses. Its environment is built on 3.10, which is why 'python' is per model.
 #   stardist  needs TensorFlow, which must not be anywhere near the pinned CUDA 13 torch stack.
+#   numpy     is pinned per model, because the resolver cannot get it right on its own. deepcell
+#             0.12 pulls TensorFlow 2.8.4, whose metadata says only numpy>=1.20 while its compiled
+#             extensions are bound to the numpy 1 ABI: installed together, uv picks numpy 2 and
+#             `import deepcell` dies in dtypes.py with "Unable to convert function return value to
+#             a Python type". Nothing in the metadata could have predicted that, so it is pinned
+#             here. Cellpose and StarDist both run on numpy 2.4.6 (measured, with torch 2.15.0
+#             and TensorFlow 2.20.0 respectively), so only Mesmer is held back.
+#   mesmer    cannot download its own weights any more. Measured 2026-12-04:
+#               deepcell <=0.12.6  pulls MultiplexSegmentation-9.tar.gz from
+#                                  deepcell-data.s3-us-west-1 -> 301 PermanentRedirect to
+#                                  us-west-2 -> 403 AccessDenied. The bucket went private.
+#               deepcell >=0.12.7  POSTs to users.deepcell.org/api/getData/ with
+#                                  DEEPCELL_ACCESS_TOKEN -> 405 Not Allowed (404 on GET), while
+#                                  the site's homepage still serves 200. That API is gone.
+#             A DeepCell account does not get past either, so pip alone cannot run Mesmer.
+#             It is still obtainable, because pip was never the project's own way of running
+#             Mesmer: vanvalenlab/deepcell-applications, the image its README documents, CACHES
+#             THE WEIGHTS AT BUILD TIME and was published while the download still worked. The
+#             archive inside it is byte-identical to the one deepcell asks for (md5 verified), so
+#             this script takes it from there and puts it in the cache. deepcell's fetch_data
+#             compares the cached file's md5 BEFORE it looks for a credential, so from then on
+#             Mesmer runs offline with no token. The weights stay under DeepCell's non-commercial
+#             licence: nothing is redistributed here, the machine pulls the vendor's own image.
 # A model whose environment will not build is reported as that, not as "nuclei segmentation failed".
 MODELS = {
     "cellpose": {
@@ -85,6 +108,14 @@ np.save(sys.argv[2], lab.astype(np.int32))
     },
     "mesmer": {
         "python": "3.10",                       # deepcell: requires_python <3.11
+        "numpy": "numpy<2",                     # see below
+        "needs_env": "DEEPCELL_ACCESS_TOKEN",   # see below
+        # ... unless the weights are already in the DeepCell cache: fetch_data checks the cache,
+        # by md5, BEFORE it looks for a token, so the token is a one-time cost per machine.
+        "cached_asset": (".deepcell/models/MultiplexSegmentation-9.tar.gz",
+                         "a1dfbce2594f927b9112f23a0a1739e0"),
+        "asset_from_image": ("vanvalenlab/deepcell-applications:latest",
+                             "/root/.keras/models/MultiplexSegmentation.tgz"),
         "pip": ["deepcell>=0.12,<0.13"],
         "driver": '''
 import numpy as np, sys, json
@@ -136,8 +167,120 @@ def to_plane(el, intensity: str):
 IMPORT_NAME = {"cellpose": "cellpose", "stardist": "stardist", "mesmer": "deepcell"}
 
 
+def asset_cached(spec: dict) -> bool:
+    """Is this model's gated download already in its own cache, and intact? Checked the way the
+    library checks it -- by md5 -- so that a machine which has the weights is never sent to go and
+    get a credential it does not need."""
+    ca = spec.get("cached_asset")
+    if not ca:
+        return False
+    rel, want = ca
+    path = Path.home() / rel
+    if not path.is_file():
+        return False
+    from hashlib import md5
+    h = md5()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest() == want
+
+
+def fetch_asset_from_image(spec: dict, log_path: Path) -> bool:
+    """Put a model's weights in its cache by taking them out of the project's own Docker image.
+
+    The image is never RUN: pull, create a stopped container, copy one file, remove it. That is
+    enough, because the weights were baked in at build time. Returns True when the cache now holds
+    the right file."""
+    img_spec = spec.get("asset_from_image")
+    if not img_spec or shutil.which("docker") is None:
+        return False
+    image, inner = img_spec
+    rel, want = spec["cached_asset"]
+    dest = Path.home() / rel
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    name = f"ssaft-weights-{os.getpid()}"
+    log(f"taking the weights from {image} (several GB the first time; the image is not run)")
+    with open(log_path, "a") as fh:
+        if subprocess.run([ "docker", "pull", image], stdout=fh, stderr=subprocess.STDOUT).returncode:
+            return False
+        if subprocess.run(["docker", "create", "--name", name, image],
+                          stdout=fh, stderr=subprocess.STDOUT).returncode:
+            return False
+        try:
+            ok = subprocess.run(["docker", "cp", f"{name}:{inner}", str(dest)],
+                                stdout=fh, stderr=subprocess.STDOUT).returncode == 0
+        finally:
+            subprocess.run(["docker", "rm", name], stdout=fh, stderr=subprocess.STDOUT)
+    if not ok:
+        return False
+    if not asset_cached(spec):
+        dest.unlink(missing_ok=True)       # wrong file is worse than none: deepcell would re-fetch
+        return False
+    log(f"weights cached at {dest}")
+    return True
+
+
+def um_per_pixel(sdata, cfg, image_key) -> float | None:
+    """How many micrometres one pixel of the morphology image covers.
+
+    Read off the TRANSCRIPTS element, not the image, because on a Xenium store spatialdata_io
+    gives the morphology image an Identity transformation -- taking the scale from the image
+    there silently yields 1.0 instead of 0.2125, which is a 4.7x error in everything derived from
+    it. This is the same source `ssaft`'s own Dataset.extract_spatialdata_scale uses, and its
+    value is pixels per micrometre, so this inverts it. Falls back to the image's own scale when
+    there are no points (a count platform), and to None when nothing says."""
+    from spatialdata.transformations import get_transformation
+    for name in (cfg.get("load", {}).get("element_name"), "transcripts", "points"):
+        if not name or name not in getattr(sdata, "points", {}):
+            continue
+        try:
+            m = get_transformation(sdata.points[name], get_all=True)["global"]
+            sx = m.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y"))[0, 0]
+            if sx:
+                return abs(1.0 / sx)
+        except Exception:                                         # noqa: BLE001
+            pass
+    try:
+        t = get_transformation(sdata.images[image_key], get_all=True)
+        for tr in (t.values() if isinstance(t, dict) else [t]):
+            sc = getattr(tr, "scale", None)
+            if sc is not None and float(abs(sc[-1])):
+                return float(abs(sc[-1]))
+    except Exception:                                             # noqa: BLE001
+        pass
+    return None
+
+
+def ensure_assets(model: str, log_path: Path) -> None:
+    """Make sure any weights this model cannot download for itself are in its cache.
+
+    Idempotent and cheap once the file is there, so it is safe to call from both the CLI (early,
+    before the store is read) and from segmenter_env (so nothing that uses this module can skip
+    it). Raises SystemExit with the reason when the weights cannot be obtained."""
+    spec = MODELS[model]
+    if not spec.get("cached_asset") or asset_cached(spec):
+        return
+    if fetch_asset_from_image(spec, log_path):
+        return
+    raise SystemExit(json.dumps(
+        {"ok": False,
+         "error": f"{model}'s model weights are not on this machine and could not be obtained",
+         "detail": "deepcell cannot download them any more -- <=0.12.6 reads a public S3 bucket "
+                   "that now answers 403, >=0.12.7 posts to users.deepcell.org/api/getData/, "
+                   "which answers 405 (measured 2026-12-04), and an access token gets past "
+                   "neither. The remaining source is the project's own image, "
+                   f"{spec['asset_from_image'][0]}, which needs docker. The install log says "
+                   f"which step failed.",
+         "fix": "install docker and re-run this stage, or copy MultiplexSegmentation-9.tar.gz "
+                "(md5 a1dfbce2594f927b9112f23a0a1739e0) into ~/.deepcell/models/ by hand. "
+                "Cellpose and StarDist need neither and can run now; switching repeats nothing "
+                "before this stage."}))
+
+
 def segmenter_env(prefix: Path, model: str, log_path: Path) -> Path:
     """The model's own environment, on the interpreter that model can live on."""
+    ensure_assets(model, log_path)
     spec = MODELS[model]
     uv = shutil.which("uv")
     if uv is None:
@@ -160,13 +303,30 @@ def segmenter_env(prefix: Path, model: str, log_path: Path) -> Path:
     if probe.returncode != 0:
         log(f"installing {', '.join(spec['pip'])} into {venv} (gigabytes; several minutes)")
         with open(log_path, "a") as fh:
-            r = subprocess.run([uv, "pip", "install", "--python", str(py), "numpy", *spec["pip"]],
+            r = subprocess.run([uv, "pip", "install", "--python", str(py),
+                                spec.get("numpy", "numpy"), *spec["pip"]],
                                stdout=fh, stderr=subprocess.STDOUT)
         if r.returncode != 0:
             raise SystemExit(json.dumps(
                 {"ok": False, "error": f"installing {model} failed", "log": str(log_path),
                  "fix": "read the log; the usual causes are no wheel for this platform and no "
                         "network. Another segmenter, or a polygon file, avoids it entirely"}))
+        # An install that exits 0 can still be unusable -- a resolver is free to pick versions whose
+        # compiled extensions do not match, and nothing in the metadata says so. Import it here, or
+        # the failure reappears later as "the segmenter produced no labels", which sends whoever
+        # reads it looking at the image instead of at the environment.
+        after = subprocess.run([str(py), "-c", f"import {IMPORT_NAME[model]}"],
+                               capture_output=True, text=True)
+        if after.returncode != 0:
+            with open(log_path, "a") as fh:
+                fh.write(after.stderr)
+            raise SystemExit(json.dumps(
+                {"ok": False, "error": f"{model} installed but cannot be imported",
+                 "detail": after.stderr.strip().splitlines()[-1] if after.stderr.strip() else "",
+                 "log": str(log_path),
+                 "fix": "the packages resolved to a combination that does not work together. Report "
+                        "this with your OS and architecture; another segmenter, or a polygon file, "
+                        "gets this run moving now"}))
     return py
 
 
@@ -227,6 +387,10 @@ def main():
     if a.labels_npy is None and model not in MODELS:
         raise SystemExit(json.dumps({"ok": False, "error": f"segment.nuclei_source is {model!r}; this "
                                                            f"stage runs {', '.join(MODELS)}"}))
+    if a.labels_npy is None:
+        # Before the store is read: a missing credential-free weight source is not worth
+        # loading gigabytes of zarr to discover.
+        ensure_assets(model, log_path)
 
     sdata = sd.read_zarr(str(zarr))
     key = mask_image(sdata, cfg)
@@ -239,17 +403,19 @@ def main():
         log(f"labels from {a.labels_npy} ({labels.shape})")
     else:
         # A diameter given in micrometres has to reach the segmenter in pixels, which is what it
-        # measures in. The scale comes from the image's own transformation.
+        # measures in. Mesmer needs the scale itself whether or not a diameter was given: it
+        # resizes the input to the resolution it was trained at, and with no value it assumes the
+        # image already is at that resolution.
         opt = {"model": seg.get("nuclei_model"), "gpu": bool(cfg.get("gpu_device"))}
-        if seg.get("nuclei_diameter_um"):
-            t = get_transformation(sdata.images[key], get_all=True)
-            scale = 1.0
-            for tr in (t.values() if isinstance(t, dict) else [t]):
-                s = getattr(tr, "scale", None)
-                if s is not None:
-                    scale = float(abs(s[-1])) or 1.0
-            opt["diameter_px"] = float(seg["nuclei_diameter_um"]) / scale
+        scale = um_per_pixel(sdata, cfg, key)
+        if scale:
             opt["mpp"] = scale
+            log(f"image scale {scale:.4f} um/pixel")
+        else:
+            log("could not read the image scale; Mesmer will assume its own training resolution "
+                "and a diameter in micrometres cannot be converted")
+        if seg.get("nuclei_diameter_um") and scale:
+            opt["diameter_px"] = float(seg["nuclei_diameter_um"]) / scale
         py = segmenter_env(a.prefix.expanduser(), model, log_path)
         labels = run_segmenter(py, model, plane, opt, log_path)
 

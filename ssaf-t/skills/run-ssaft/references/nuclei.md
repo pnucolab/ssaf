@@ -45,16 +45,58 @@ torch.
 |---|---|---|---|---|
 | `cellpose` | 3.11 | `cellpose>=3.0,<4` | cellpose 3.0.9, torch | **The pin is load-bearing.** Cellpose 4 rewrote the API -- no `model_type`, no `channels` -- and the driver is the 3.x call. Unpinned, `pip install cellpose` gives 4.2.1.1 and the driver breaks. |
 | `stardist` | 3.11 | `stardist>=0.9,<0.10`, `tensorflow>=2.16,<2.21`, `csbdeep` | stardist 0.9.2, TF 2.20 | star-convex nuclei; strong on round, well-separated ones |
-| `mesmer` | **3.10** | `deepcell>=0.12,<0.13` | deepcell 0.12.3, TF **2.8.4** | `deepcell` declares `requires_python <3.11`, so it cannot live in the pipeline's 3.11 environment -- hence the per-model interpreter. TF 2.8 is old enough that it will most likely run on CPU; say so before starting. It also downloads model weights on first use. |
+| `mesmer` | **3.10** | `deepcell>=0.12,<0.13`, `numpy<2` | deepcell 0.12.10, TF **2.8.4** | `deepcell` declares `requires_python <3.11`, so it cannot live in the pipeline's 3.11 environment -- hence the per-model interpreter. **`numpy<2` is load-bearing**: TF 2.8.4 declares only `numpy>=1.20` but its extensions are bound to the numpy 1 ABI, so an unpinned install resolves to numpy 2 and `import deepcell` dies. **Its weights no longer download**, and are taken from the project's own Docker image instead -- see below. |
 
-All three resolve; that much is verified. Running them is not -- say so if a user asks whether this
-path has been exercised.
+Measured on one 1024x1024 uint16 Xenium DAPI crop, CPU only, 2026-12-04:
+
+| model | environment | run | nuclei found | median nucleus |
+|---|---|---|---|---|
+| `cellpose` | 3.8 GB, numpy 2.4.6 + torch 2.15.0 | 19 s | 526 | 21.0 um2 |
+| `stardist` | 1.1 GB, numpy 2.4.6 + TF 2.20.0, built in 43 s | 39 s | 581 | 22.4 um2 |
+| `mesmer` | 1.3 GB, numpy 1 + TF 2.8.4, plus the weights | 19 s | 534 | -- |
+
+Cellpose and StarDist are exercised end to end: both installed, ran, and returned nuclei of a
+plausible size for this tissue, StarDist fetching its `2D_versatile_fluo` weights by itself and
+needing no account.
+
+Mesmer also runs, but only because this script works around a broken download. **`pip install
+deepcell` alone cannot run Mesmer**, and that is worth knowing before anyone "simplifies" this
+code. Neither route the library has to its own weights is open (measured 2026-12-04):
+
+| deepcell | how it fetches `MultiplexSegmentation-9.tar.gz` | result |
+|---|---|---|
+| <= 0.12.6 | `deepcell-data.s3-us-west-1` directly, no credential | 301 PermanentRedirect to us-west-2, then **403 AccessDenied** -- the bucket went private |
+| >= 0.12.7 | POST to `users.deepcell.org/api/getData/` with `DEEPCELL_ACCESS_TOKEN` | **405 Not Allowed** (404 on GET), while the site's homepage serves 200 -- that API is gone |
+
+A DeepCell account does not get past either. What does is the project's OWN way of running Mesmer,
+which was never pip: the [deepcell-applications](https://github.com/vanvalenlab/deepcell-applications)
+README documents a Docker image, and its Dockerfile caches the weights at build time --
+
+```dockerfile
+# Download and cache the model weights
+RUN python -c "import deepcell_applications as dca; [v['class']() for v in dca.settings.VALID_APPLICATIONS.values()]"
+```
+
+-- so the published image, built while the download still worked, contains them. The archive in it
+is **byte-identical** to the one deepcell asks for (md5 `a1dfbce2594f927b9112f23a0a1739e0`,
+verified). `segment_nuclei.py` therefore pulls `vanvalenlab/deepcell-applications:latest`, creates
+a stopped container, copies that one file into `~/.deepcell/models/`, and removes it. **The image
+is never run.** From then on `fetch_data` finds the cache, checks its md5 before it looks for any
+credential, and Mesmer runs offline with no token.
+
+Two things follow. **It needs docker**, which Cellpose and StarDist do not, and without docker the
+stage stops with that reason. And **the first Mesmer run pulls about 5.5 GB** to obtain a 97 MB
+file, because there is no smaller official source; say so before starting it. The weights remain
+under DeepCell's non-commercial licence -- nothing is redistributed here, the machine pulls the
+vendor's own image.
 
 ### What to tell the user before it starts
 
 - **The first run downloads gigabytes** and takes minutes. Say it is installing, not that it is
   working, or it looks hung.
-- Mesmer fetches model weights on first use as well, and will probably use the CPU.
+- Mesmer's first run also pulls a 5.5 GB Docker image to get its weights, and needs docker to do
+  it. Say both before starting it. Do not suggest a DeepCell account as the fix for anything --
+  the token endpoint is dead and an account changes nothing.
 - Afterwards the environment is reused, so a second run of the stage is fast.
 
 ### Parameters
@@ -62,7 +104,14 @@ path has been exercised.
 | `run.json` | which model uses it | meaning |
 |---|---|---|
 | `segment.nuclei_model` | cellpose, stardist | the pretrained model inside the package. Cellpose: `nuclei` (the default here), `cyto`, `cyto2`, `cyto3`. StarDist: `2D_versatile_fluo` (the default here), `2D_versatile_he`, `2D_paper_dsb2018`. Passed straight through, so anything that package accepts works. |
-| `segment.nuclei_diameter_um` | cellpose, mesmer | the expected nucleus diameter in micrometres. Cellpose is given it in pixels, converted using the image's own scale; Mesmer is given the scale itself as `image_mpp`. StarDist does not take one. |
+| `segment.nuclei_diameter_um` | cellpose | the expected nucleus diameter in micrometres, converted to pixels for Cellpose. StarDist does not take one, and Mesmer does not either -- what Mesmer needs is the scale, which it now always gets. |
+
+The pixel scale comes from the **transcripts** element, not the image. On a Xenium store
+`spatialdata_io` gives the morphology image an Identity transformation, so reading the scale
+off the image yields 1.0 where the truth is 0.2125 um/pixel -- a 4.7x error in everything
+derived from it. `nuclei_diameter_um: 8` became `diameter=8` pixels instead of 38, which is
+Cellpose looking for nuclei a fifth of their real size. Measured and fixed 2026-12-04.
+
 
 Ask for either through "Other" on the nuclei question -- they are refinements, not first choices, and
 a user who needs them usually says so unprompted ("the nuclei are about 8 microns").
@@ -74,6 +123,8 @@ corrected diameter or model costs only the stage.
 
 | what you see | what it means | what to do |
 |---|---|---|
+| `mesmer's model weights are not on this machine and could not be obtained` | the weights come from the official Docker image and that failed -- usually no docker, no network, or no disk. See the Mesmer section above; it is not a setting the user got wrong | install docker and re-run, or drop the archive into `~/.deepcell/models/` by hand. Cellpose or StarDist need neither, and nothing before this stage repeats |
+| `<model> installed but cannot be imported` | the packages resolved to a combination whose compiled extensions disagree | report it with the OS and architecture; another segmenter gets the run moving now |
 | `could not build a Python 3.10 environment for mesmer` | `uv` cannot fetch that interpreter, usually no network | another segmenter, or a polygon file |
 | `installing <model> failed` | no wheel for this platform, or no network. The log is `units/<unit>/logs/nuclei_install.log` | read the log; offer another segmenter or a file |
 | `the nucleus segmentation found nothing` | the diameter or the model is wrong for this image, or the image is the wrong one | re-run the stage with `nuclei_diameter_um` or `nuclei_model` set |

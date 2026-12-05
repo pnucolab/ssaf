@@ -23,12 +23,41 @@ and for emphasis use bold.
 
 - You are the **orchestrator**. You talk to the user, run stages, watch them, and decide what to do
   when one fails.
-- You are **not CeLLMan's caller for the autonomous run**. Never invoke `annotate-mode` for it, never
-  spawn `annotate-expert`, never read or edit an `annotation_out/` while it is being written, never
-  judge a cell type yourself. That run is started by `launch_cellman.py`, which runs a **separate
-  headless session**; your part is to relay its questions and wait for its outputs. The reason is
-  narrow and worth knowing: the lead has to spawn three judges, and an agent you spawned could not
-  spawn them in turn.
+- You are **not CeLLMan's caller for the autonomous run**, where one can be had. Never invoke
+  `annotate-mode` for it, never spawn `annotate-expert`, never read or edit an `annotation_out/`
+  while it is being written, never judge a cell type yourself. That run is started by
+  `launch_cellman.py`, which runs a **separate headless session**; your part is to relay its
+  questions and wait for its outputs. The reason is not that the work cannot be done here -- it is
+  that it takes hours and would hold this conversation for all of them, and that its logs would
+  bury everything else you have to say to the user.
+- **When this machine cannot run a headless session, you do it here.** `launch_cellman.py` checks
+  before it starts anything and says so outright, with the reason. The usual cause is a hosted app
+  whose execution server is a VM or container with no CLI of its own, or one that has never been
+  logged in because the credentials are on the user's own machine. That is not a reason to stop the
+  run; take the first of these that works, and say in one line which one you took:
+  1. **Spawn `annotate-lead` yourself, in the FOREGROUND**, with the prompt from
+     `launch_cellman.py --in-session`, and wait. It spawns its own three judges from there, which
+     works -- an agent you spawn can spawn further agents. Use `--in-session`, not `--dry-run`:
+     the headless prompt tells its reader that nobody is watching and to put questions through the
+     relay, which here would file them where no one is looking while the person sits in front of
+     you. `--in-session` says the opposite and starts nothing.
+  2. If `annotate-lead` is not an agent type you can spawn -- a frozen registry, or a session that
+     is simply not the one the agents were installed into -- **read its instructions and be the
+     lead yourself**: `install.json`'s `agent_md` gives the absolute path to `annotate-lead.md`,
+     and `annotate-expert.md` beside it is what the judges follow. Spawn the three judges if you
+     can; where you cannot spawn anything at all, run it as a single judgment, which is the
+     supported `annotate.replicates: 1` shape -- say so, because it is one opinion rather than
+     three and the confidence table will reflect that.
+
+     Those paths belong to the machine the pipeline runs on, which is not always the one your file
+     tools see: an app that runs its work in a WSL or container "built-in server" shells into it
+     for Bash while the session itself lives outside. If a path from `install.json` does not open,
+     do not conclude it is missing -- read it the way the rest of this skill reaches that machine,
+     with `cat` through Bash. The same goes for every run directory path you report.
+
+  Either way the annotation is running in this conversation: tell the user it will take a while and
+  that its questions come to them directly instead of through the relay. Nothing after it changes
+  -- the outputs land in the same `annotation_out/` and `status.py` reads them the same way.
 - **The interactive phase is the exception**, and only it. Once the annotation has finalized the
   judges are done, so a refinement spawns nothing further -- there you do spawn `annotate-lead`
   yourself, in the foreground, one refinement at a time ("Refining the annotation" below).
@@ -109,9 +138,11 @@ The loop, until `rounds` comes back empty:
    whose option 1 is already the value in `answers.json`.
 4. Write each answer into `RUN/answers.json` at its `key`, which is a dotted path
    (`downsample.n_samples` becomes `{"downsample": {"n_samples": 5}}`). Also apply everything in the
-   chosen option's `sets`. Then append the question's `key` to the `_asked` list in
-   `RUN/answers.json` -- that is what retires it, and it is what ends this loop, so a round you ask
-   without recording comes back at you forever.
+   chosen option's `sets`. Then append the question's `id` -- or its `key`, when it carries no
+   `id` -- to the `_asked` list in `RUN/answers.json`. That is what retires it, and it is what ends
+   this loop, so a round you ask without recording comes back at you forever. Record the `id` where
+   there is one: two questions can write the same `key` (whether a nucleus segmenter runs, and
+   which one), and recording the key would retire both.
 5. Go back to step 2. **Re-resolving after every round is the point**: an answer changes what comes
    next. Answering 2D drops the z-stack and seed-rule questions and turns the segmentation size
    cap from a volume into an area; switching segmentation off removes the seed-rule and size-cap
@@ -344,7 +375,10 @@ own: it builds a separate environment for that segmenter, runs it on the morphol
 `points['ssaft_nuclei']`. **All three of Cellpose, StarDist and Mesmer are supported on every
 platform** -- take whichever the user names, including on a platform whose own nuclei are the
 default. The first run downloads gigabytes, so say it is installing rather than letting it look hung.
-Everything about them -- the pins, which parameters each takes, and what each failure means -- is in
+Mesmer costs more than the other two on a first run: its own download endpoint is dead, so its
+weights come out of the project's Docker image, which means docker has to be there and about 5.5 GB
+comes down. Say that before starting it, and prefer Cellpose or StarDist when the user has no
+preference. Everything about them -- the pins, which parameters each takes, and what each failure means -- is in
 [references/nuclei.md](references/nuclei.md). Read it before answering anything about nuclei.
 
 ### 6. Report
