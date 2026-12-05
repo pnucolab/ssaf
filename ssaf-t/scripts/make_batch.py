@@ -37,19 +37,16 @@ import inspect_dataset as insp        # noqa: E402
 import make_config as mc              # noqa: E402
 
 COLS = ["order", "name", "path", "platform", "species", "organ", "dimension", "condition", "overrides", "check"]
-DETECTORS = (insp.xenium, insp.merscope, insp.cosmx, insp.visiumhd, insp.stereoseq)
 
 
 def detect(p: Path):
-    for fn in DETECTORS:
-        try:
-            rep = fn(p)
-        except Exception:  # noqa: BLE001
-            rep = None
-        if rep:
-            rep["path"] = str(p.resolve())
-            return rep
-    return None
+    """One directory, platform or nothing. The detectors are inspect_dataset's own: this file used
+    to list them again, which is one place for a new platform to be added and one for it to be
+    missed."""
+    rep = insp.detect_at(p)
+    if rep:
+        rep["path"] = str(p.resolve())
+    return rep
 
 
 def find_datasets(root: Path, depth: int) -> list[Path]:

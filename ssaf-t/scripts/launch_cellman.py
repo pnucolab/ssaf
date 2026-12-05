@@ -43,6 +43,9 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import make_config as mc    # noqa: E402  -- the run directory's layout, defined once
+
 HERE = Path(__file__).resolve().parent
 
 AUTONOMY = """
@@ -94,7 +97,7 @@ or, for one that stopped:
 """
 
 
-def unit_dirs(run_dir: Path) -> list[str]:
+def unit_names(run_dir: Path) -> list[str]:
     st = run_dir / "state.json"
     units = json.loads(st.read_text()).get("unit_list") if st.exists() else None
     return units or ["sample"]
@@ -154,7 +157,7 @@ def build_prompt(cfg: dict, run_dir: Path, host: str, helper: Path, units: list[
         note.append(ann["note"])
 
     def cls(u):
-        return run_dir / "units" / u / f"{cfg['species']}_{cfg['organ']}_cls.h5ad"
+        return mc.cls_h5ad(cfg, u)
 
     lines = []
     if len(units) == 1:
@@ -164,7 +167,7 @@ def build_prompt(cfg: dict, run_dir: Path, host: str, helper: Path, units: list[
                   f"- tissue         : {tissue}",
                   f"- virtual env    : {venv}",
                   f"- cluster column : leiden",
-                  f"- out            : {run_dir / 'units' / u / 'annotation_out'}"]
+                  f"- out            : {mc.udir(cfg, u) / 'annotation_out'}"]
     else:
         lines += [f"{head}Annotate the h5ad files below.",
                   "Run each dataset as an INDEPENDENT agent IN PARALLEL -- one agent per dataset, each",
@@ -177,7 +180,7 @@ def build_prompt(cfg: dict, run_dir: Path, host: str, helper: Path, units: list[
         for i, u in enumerate(units, 1):
             lines += [f"  [{i}] input  : {cls(u)}",
                       f"      tissue : {tissue}",
-                      f"      out    : {run_dir / 'units' / u / 'annotation_out'}"]
+                      f"      out    : {mc.udir(cfg, u) / 'annotation_out'}"]
         lines += ["", "Common:",
                   f"- virtual env    : {venv}",
                   "- cluster column : leiden"]
@@ -270,9 +273,8 @@ def main():
     (cdir / "questions").mkdir(parents=True, exist_ok=True)
     (cdir / "answers").mkdir(parents=True, exist_ok=True)
 
-    units = unit_dirs(run_dir)
-    missing = [u for u in units
-               if not (run_dir / "units" / u / f"{cfg['species']}_{cfg['organ']}_cls.h5ad").exists()]
+    units = unit_names(run_dir)
+    missing = [u for u in units if not mc.cls_h5ad(cfg, u).exists()]
     if missing:
         raise SystemExit(json.dumps({"ok": False, "error": f"clustering output missing for {missing}"}))
 

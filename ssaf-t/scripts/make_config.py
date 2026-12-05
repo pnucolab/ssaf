@@ -4,7 +4,7 @@
 Standard library only: run it with any python3.
 
     make_config.py --questions --inspect inspect.json [--answers answers.json]
-                   [--phase setup|tile|downsample|cluster|annotate|filter|segment]
+                   [--phase STAGE]
     make_config.py --inspect inspect.json --answers answers.json --out RUN_DIR/run.json
     make_config.py --modules [--species mouse]
 
@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
 import re
 import shutil
 import sys
@@ -92,6 +93,9 @@ def build(inspect: dict, answers: dict) -> dict:
         "ncores": int(answers.get("ncores", DEFAULTS["common"]["ncores"])),
         "ssaft_requires": DEFAULTS["ssaft_requires"],
         "cellman_server": DEFAULTS["cellman_server"],
+        # Recorded, never inferred: `udir` reads this and nothing else decides it. A CosMx slide
+        # that happened to hold one FOV would otherwise be laid out differently from the next one.
+        "units_dir": plat == "cosmx",
     }
     for s in SECTIONS:
         base = merge(DEFAULTS["common"].get(s, {}), P.get(s, {}))
@@ -142,6 +146,41 @@ def build(inspect: dict, answers: dict) -> dict:
     return cfg
 
 
+# ---------------------------------------------------------------- the run directory's layout
+# THE definition of where a unit's files are. A dozen call sites used to assemble this path
+# themselves -- and two of them were missed on the first sweep for spelling it with single quotes,
+# which is the point: the way that fails is quiet. A missed one reads a directory that does not
+# exist, finds no *_annotated.h5ad, and reports a finished stage as not yet run.
+#
+# A unit is one section. Only CosMx has more than one -- one per FOV, named by the data -- so only
+# CosMx needs a `units/` namespace to keep FOV names away from run.json, state.json and cellman/.
+# Everywhere else the run has exactly one unit and naming it buys nothing, so its files sit in the
+# run directory itself.
+
+
+def udir(cfg: dict, unit: str = "sample") -> Path:
+    """The directory holding one unit's files. Creates nothing."""
+    root = Path(cfg["run_dir"])
+    nested = root / "units" / unit
+    # A run started under the older layout keeps it: the scripts are updated by `git pull` while a
+    # run is in progress, and a resumed run must not go looking in a directory it never wrote.
+    return nested if cfg.get("units_dir") or nested.exists() else root
+
+
+def unit_dirs(run_dir: Path) -> list[Path]:
+    """Every directory that could hold a unit's files, for callers that have no run.json in hand
+    and must glob across units they cannot name."""
+    run_dir = Path(run_dir)
+    nested = sorted(d for d in (run_dir / "units").glob("*") if d.is_dir()) \
+        if (run_dir / "units").is_dir() else []
+    return nested or [run_dir]
+
+
+def cls_h5ad(cfg: dict, unit: str = "sample") -> Path:
+    """The clustered anchors the annotation reads."""
+    return udir(cfg, unit) / f"{cfg['species']}_{cfg['organ']}_cls.h5ad"
+
+
 # Run-directory size as a multiple of the dataset's own size. Only the Xenium 3D figure is a
 # direct measurement -- a 1.10 GB crop produced a 5.48 GB run directory -- and the others are
 # rough. They are multiples rather than constants because the constants they replaced (2.3 / 43 /
@@ -152,25 +191,48 @@ RUN_DIR_MULTIPLE = {("xenium", 2): 2.0, ("xenium", 3): 5.0, ("visiumhd", 2): 4.0
 RUN_DIR_MULTIPLE_DEFAULT = {2: 3.0, 3: 5.0}
 
 
+def dir_size_gb(path: Path) -> float:
+    """What the directory holds right now, in GB. Unreadable entries count as nothing."""
+    total = 0
+    for root, _dirs, files in os.walk(path, onerror=lambda _e: None):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return total / 2**30
+
+
 def disk_note(cfg: dict, inspect: dict) -> str | None:
-    """One line about the space the run will need, or None when it cannot be worked out."""
+    """One line about the space the run STILL needs, or None when it cannot be worked out.
+
+    The estimate is the size of the FINISHED run directory, so what is already written comes off
+    the estimate, not off the free space. Comparing the whole estimate with the free space at a
+    later stage counts the finished stages twice and calls a run that fits NOT ENOUGH.
+    """
     size = inspect.get("size_gb")
     if not size or not cfg.get("run_dir"):
         return None
     mult = RUN_DIR_MULTIPLE.get((cfg["platform"], cfg["dimension"]),
                                 RUN_DIR_MULTIPLE_DEFAULT.get(cfg["dimension"], 3.0))
     need = size * mult
-    where = Path(cfg["run_dir"])
+    run_dir = Path(cfg["run_dir"])
+    written = dir_size_gb(run_dir) if run_dir.exists() else 0.0
+    left = max(need - written, 0.0)
+    where = run_dir
     while not where.exists() and where != where.parent:
         where = where.parent
     try:
         free = shutil.disk_usage(where).free / 2**30
     except OSError:
         return f"run directory: about {need:.0f} GB estimated ({size:.1f} GB dataset x {mult:g})"
-    msg = (f"run directory: about {need:.0f} GB estimated ({size:.1f} GB dataset x {mult:g}), "
-           f"{free:.0f} GB free on {where}")
-    if free < need:
-        msg += "  -- NOT ENOUGH. Choose another location, or free space before starting."
+    msg = f"run directory: about {need:.0f} GB estimated ({size:.1f} GB dataset x {mult:g})"
+    if written >= 0.1:
+        msg += f", {written:.1f} GB of it already written, so about {left:.0f} GB to go"
+    msg += f", {free:.0f} GB free on {where}"
+    if free < left:
+        msg += ("  -- NOT ENOUGH. Choose another location, or free space before "
+                + ("continuing." if written >= 0.1 else "starting."))
     return msg
 
 
@@ -244,6 +306,15 @@ def pending_stages(inspect: dict, answers: dict) -> set:
         if any(r["questions"] for r in resolve_questions(inspect, answers, ph)["rounds"]):
             out.add(ph)
     return out
+
+
+# The phases --phase accepts, read off questions.json rather than listed again here: a question
+# given a new phase is otherwise rejected by argparse, which is how `map` was unreachable from the
+# command line while every other part of the machinery already knew about it.
+STAGE_ORDER = ["setup", "load", "zstack", "tile", "panel_vf", "downsample", "cluster", "annotate",
+               "map", "filter", "nuclei", "segment"]
+PHASES = sorted({q.get("phase", "setup") for q in QUESTIONS["questions"]},
+                key=lambda ph: (STAGE_ORDER.index(ph) if ph in STAGE_ORDER else len(STAGE_ORDER), ph))
 
 
 # Which config section each stage's questions write into, where the names differ.
@@ -424,8 +495,7 @@ def main():
     ap.add_argument("--out", type=Path)
     ap.add_argument("--questions", action="store_true")
     ap.add_argument("--phase", default="setup",
-                    choices=["setup", "tile", "downsample", "cluster", "annotate", "filter",
-                             "segment"],
+                    choices=PHASES,
                     help="the STAGE whose questions to return. They are asked immediately before "
                          "that stage runs, so each answer is given with the previous stage's result "
                          "already on screen. setup is what has to be settled before anything runs: "

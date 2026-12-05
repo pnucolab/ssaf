@@ -11,6 +11,15 @@
 
 # Guide: set up and run SSAF-T
 
+> **Read the text of this page, not a summary of it.** If you fetched it with a tool that
+> summarises what it reads, commands are missing from what you have -- one install was run from a
+> summary that had dropped the `--check` and `--repair` paths entirely, so it reinstalled from
+> scratch. Get the file itself and read that:
+>
+> ```bash
+> curl -fsSL https://raw.githubusercontent.com/pnucolab/ssaf/main/ssaf-t/GUIDE.md
+> ```
+
 You are reading this because the user asked you to run SSAF-T on a dataset. Start with **First:
 is this machine already set up?** below, then follow the four numbered steps in order. Do not
 improvise around them: step 2 does the whole installation, and step 4 hands the run to a skill
@@ -137,12 +146,12 @@ free: it re-fetches the source and rebuilds SSAF-T's compiled extension every ti
 on an install that was already fine. That is why the check above comes first. Run it again without `--check`
 only to install, to repair what `--check` reported, or because the user asked to update.
 
-If it exits non-zero it prints exactly one thing to fix -- a missing `uv`, no NVIDIA driver, a
-dataset path it cannot read. Tell the user that one thing, in English, and stop. Do not try to
-install the pieces by hand, and do not work around a version conflict by picking versions
-yourself: SSAF-T's results depend on the combination in `requirements-lock.txt`, and an
-environment you assembled to get past an error is one whose output nobody has checked and the
-user cannot reproduce. A failure you report is recoverable; a run on an unverified environment
+If it exits non-zero it prints exactly one thing to fix -- a missing `uv`, an explicit `--gpu` on
+a machine with no driver, a dataset path it cannot read. Tell the user that one thing, in English,
+and stop. Do not try to install the pieces by hand, and do not work around a version conflict by
+picking versions yourself: SSAF-T's results depend on the combination in `requirements-lock.txt`,
+and an environment you assembled to get past an error is one whose output nobody has checked and
+the user cannot reproduce. A failure you report is recoverable; a run on an unverified environment
 looks like it worked.
 
 A missing **build prerequisite** is a different thing from a package version, and the two are
@@ -175,7 +184,9 @@ Say which of these you are on if something goes wrong, because they are not equa
 | Linux aarch64 | the pinned set resolves (137 packages); nothing has been run on one |
 | macOS arm64 | the pinned set resolves (137 packages); nothing has been run on one |
 | macOS x86_64 | resolves on **macOS 14 or newer only**. Below that `opencv-python-headless` has no wheel for Intel and the install stops saying so -- it is not a bug to work around, and unpinning it is the one thing not to do |
-| a host app with its own config dir (Qoka and the like) | the install follows `CLAUDE_CONFIG_DIR` / `CODEX_HOME` and was checked against a simulated one; no run on the real application |
+| a host app with its own config dir (Qoka and the like) | the install follows `CLAUDE_CONFIG_DIR` / `CODEX_HOME`, checked against a simulated one |
+| a host app that runs the agent and the code on **different** machines -- Qoka on Windows is one: the agent is on Windows, the code runs in a WSL distribution | **run, and it installs.** But it installs into the execution machine's home, and the agent cannot read that: inside WSL there is no `CLAUDE_CONFIG_DIR` to follow and no `claude` executable at all. The installer detects this and ends with a `SEPARATE AGENT AND EXECUTION MACHINE` block naming what to copy where. Do what it says -- see step 3 |
+| a small VM (around 3 GB of RAM) | one install was **killed** part-way, during step 5, leaving no error of its own. There is no verified minimum; what is known is that this size has failed. Preflight now reports memory and free disk on every run and warns below 4 GB |
 
 Nothing in that table is a reason not to try -- a platform that has not been run is not a platform
 known to fail, and every failure above stops with its reason rather than producing a wrong number.
@@ -191,7 +202,7 @@ Useful flags, only when the situation calls for one:
 
 | flag | when |
 |---|---|
-| `--no-gpu` | the host has no NVIDIA GPU. Full datasets are impractically slow this way; say so. |
+| `--no-gpu` | **not normally needed.** With no flag the installer asks `nvidia-smi` itself and builds whichever stack fits, so pass this only to force a CPU-only environment on a machine that does have a GPU. Full datasets are impractically slow that way; say so. |
 | `--prefix DIR` | the environment and the clone go somewhere other than `~/.ssaf-t` |
 | `--ssaft-source DIR` | SSAF-T is already checked out locally and should be installed from there |
 | `--check` | verify an existing installation without changing anything |
@@ -211,6 +222,15 @@ and the case whenever step 2 said `INSTALLED` -- invoke it with the dataset path
 **If it is not** -- the usual case right after a first install -- read the skill file instead and
 follow it. Step 2 printed its absolute path (`skill` on the `INSTALLED` line, or the `READY` block's
 first entry); it is `<home>/.claude/skills/run-ssaft/SKILL.md`.
+
+**If the installer ended with a `SEPARATE AGENT AND EXECUTION MACHINE` block**, read the skill
+file as above and then do what that block says as well. It means the host you are is not on the
+machine the install went onto, which is what a host application with its own run environment looks
+like from inside. The skill and the annotation agents are on disk in a config directory nothing you
+run reads, so `/run-ssaft` will not appear in a later session either, and the annotation cannot
+start a second session of its own. The block names the two directories and the fix is to copy their
+contents into your own config directory; the skill's own fallback ladder covers the annotation
+either way.
 
 Do not wait for `/run-ssaft` to appear in a session that just installed it. It will not: a host
 freezes its skill registry when the session starts, so a skill written after that is on disk but not

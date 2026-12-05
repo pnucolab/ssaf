@@ -126,7 +126,7 @@ corrected diameter or model costs only the stage.
 | `mesmer's model weights are not on this machine and could not be obtained` | the weights come from the official Docker image and that failed -- usually no docker, no network, or no disk. See the Mesmer section above; it is not a setting the user got wrong | install docker and re-run, or drop the archive into `~/.deepcell/models/` by hand. Cellpose or StarDist need neither, and nothing before this stage repeats |
 | `<model> installed but cannot be imported` | the packages resolved to a combination whose compiled extensions disagree | report it with the OS and architecture; another segmenter gets the run moving now |
 | `could not build a Python 3.10 environment for mesmer` | `uv` cannot fetch that interpreter, usually no network | another segmenter, or a polygon file |
-| `installing <model> failed` | no wheel for this platform, or no network. The log is `units/<unit>/logs/nuclei_install.log` | read the log; offer another segmenter or a file |
+| `installing <model> failed` | no wheel for this platform, or no network. The log is the unit's `logs/nuclei_install.log` | read the log; offer another segmenter or a file |
 | `the nucleus segmentation found nothing` | the diameter or the model is wrong for this image, or the image is the wrong one | re-run the stage with `nuclei_diameter_um` or `nuclei_model` set |
 | implausibly many nuclei | the same, usually a diameter far too small | the same |
 | `markers from ... do not land on the cell-type map` (in `segment`, not here) | the nuclei are in a different frame than declared | `segment.nuclei_file_frame` for a supplied file, or `segment.nuclei_frame` (`intrinsic` / `global`) to force how ssaft reads them |

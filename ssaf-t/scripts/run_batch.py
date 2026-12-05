@@ -53,6 +53,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import make_batch    # noqa: E402
+import make_config as mc    # noqa: E402  -- the run directory's layout
 import status as st  # noqa: E402
 
 
@@ -157,7 +158,7 @@ def reset_interrupted(run_dir: Path):
             dead = not (pidf.exists() and _alive(int(pidf.read_text().strip())))
         except ValueError:
             dead = True
-        anno = list((run_dir / "units").glob("*/annotation_out/*_annotated.h5ad")) if (run_dir / "units").exists() else []
+        anno = [p for d in mc.unit_dirs(run_dir) for p in d.glob("annotation_out/*_annotated.h5ad")]
         if dead and not anno:
             pidf.unlink(missing_ok=True)
             # the log and the 'running' annotate record are what a status report reads: left in place

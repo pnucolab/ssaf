@@ -104,7 +104,7 @@ Every script but `run_stage.py` is standard-library only and runs with any `pyth
 | `make_plots.py --config RUN/run.json --unit U --what W` | the quality-control figures (`anchors`, `annotation`); `downsample` calls it itself |
 | `make_config.py --inspect I --answers A --out RUN/run.json` | validate the answers, write `run.json`, print the summary |
 | `make_config.py --modules [--species S]` | every knowledge-graph module that exists |
-| `run_stage.py --config RUN/run.json --next` / `--stages a,b` / `--plan` | run stages; state in `RUN/state.json`, logs in `RUN/units/<unit>/logs/` |
+| `run_stage.py --config RUN/run.json --next` / `--stages a,b` / `--plan` | run stages; state in `RUN/state.json`, logs in `RUN/logs/` |
 | `launch_cellman.py --config RUN/run.json` | start the headless CeLLMan caller (the autonomous run) |
 | `cellman_interactive.py --config RUN/run.json --unit U --request "..."` | reopen a finalized annotation and print the prompt for one refinement |
 | `cellman_interactive.py ... --finish --request "..."` | after it: did the labels change, and if so allocate `plots/revision_NN/` |
@@ -211,8 +211,18 @@ answered their questions, and the answer was the confirmation.
    - `platform: unknown` or `supported: false`: stop and tell the user `problem` in plain words. For
      Stereo-seq this is usually a SAW release whose layout `spatialdata_io` cannot read.
    - `experimental: true` (CosMx): say so in the first round.
+   - `note` present: the path given was one directory above the data -- a zip unpacks that way --
+     and the report is for the directory below it. `path` is already the corrected one and every
+     later stage takes the dataset path from it, so use the report as it stands and say the
+     correction in one line. Do not ask.
+   - `datasets_below` present: the path holds several datasets rather than being one. Ask which the
+     user meant, or offer the batch runner (`references/batch.md`).
 3. `python3 $BOOTSTRAP --check --json`. It names the environment, whether the GPU stack
    is present, and the SSAF-T and CeLLMan checkouts. If it fails, report its one `fix` line and stop.
+   - `host_on_this_machine: false`: you and the code you run are on different machines, and `note`
+     says what that costs and what to copy where. Relay it in one line and do what it says. The
+     annotation will take the fallback in **Your part** above, so expect it rather than treating it
+     as a failure when the stage reaches it.
 
 ### 2. Ask what has to be settled first
 
@@ -412,7 +422,7 @@ preference. Everything about them -- the pins, which parameters each takes, and 
   `cellman_free_annotation` when the interactive phase refined it).
 - That the annotation can still be refined (step 4b), and what re-running from `map` would cost.
 - **Where the results are**, as a full path the user can copy:
-  `units/<unit>/ssaft_sdata.zarr`, holding `labels['ssaft_celltype_map']`,
+  `RUN/ssaft_sdata.zarr`, holding `labels['ssaft_celltype_map']`,
   `images['ssaft_celltype_map_rgb']`, `shapes['ssaft_cell_boundaries_2d']` (and the 3D pair) and
   `tables['ssaft_cells']`; beside it `ssaft_store/`, `ssaft_cells.h5ad`, `annotation_out/` and
   `plots/`. These are the names the published notebooks use, so the tutorials apply to this output
@@ -428,7 +438,7 @@ preference. Everything about them -- the pins, which parameters each takes, and 
   `render_images('ssaft_celltype_map_rgb')` on the store, or `ssaft_cells.h5ad` in scanpy. Every
   element sits in the same coordinate system as the platform's own image, so they overlay without
   anything further.
-- The figures, in `units/<unit>/plots/`: `anchors.png` at the top (the sampled anchors on the
+- The figures, in `RUN/plots/`: `anchors.png` at the top (the sampled anchors on the
   staining image), then one directory per annotation -- `default_annotation/`, and a
   `revision_NN/` for each refinement that changed something -- each holding `annotation.png`, the
   annotated anchors by cell type. Point at `anchors.png` first whenever a result looks wrong: anchors

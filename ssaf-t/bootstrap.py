@@ -10,7 +10,9 @@ yet.
 
 Five steps, every one of them idempotent -- re-running this is also how an installation is updated:
 
-  1 preflight    git, uv, and an NVIDIA driver unless --no-gpu
+  1 preflight    git, uv, and an NVIDIA driver unless --no-gpu; memory and free disk are
+                 measured and reported, since an install that is killed for either prints
+                 nothing itself
   2 source       clone or update SSAF-T with --recurse-submodules. CeLLMan is NEVER fetched on its
                  own: SSAF-T pins the CeLLMan commit it was tested against, so taking the submodule
                  is what keeps the annotation bundle and the package in step, and it leaves exactly
@@ -67,6 +69,8 @@ PROBE = r"""
 import importlib, json, sys
 out = {"python": sys.version.split()[0]}
 for mod in MODS:
+    if PROGRESS:
+        print("%s import %s" % (PROGRESS, mod), flush=True)
     try:
         out[mod] = getattr(importlib.import_module(mod), "__version__", "ok")
     except Exception as e:
@@ -92,10 +96,16 @@ class Fail(SystemExit):
 
 _steps: list[str] = []
 
+# Progress goes to stdout, where a person reads it -- except under --json, where stdout is a
+# document and a caller is entitled to parse it. Not silenced there, only moved: the progress
+# lines are what a process that gets KILLED leaves behind, and --json is no reason to leave a
+# caller with nothing to report.
+_progress_to = sys.stdout
+
 
 def say(msg: str) -> None:
     _steps.append(msg)
-    print(msg, flush=True)
+    print(msg, file=_progress_to, flush=True)
 
 
 def run(cmd, log: Path | None = None, cwd=None, env=None, check=True):
@@ -311,6 +321,28 @@ def have_cxx() -> bool:
     return any(shutil.which(c) for c in ("c++", "g++", "clang++"))
 
 
+def resources(prefix: Path) -> dict:
+    """Memory, swap and free disk, measured. Reported on every run whether or not anything is
+    wrong with them, because an install that is KILLED rather than failing prints nothing itself:
+    the numbers have to already be in the log for a report of that to be placeable."""
+    out: dict = {}
+    try:
+        out["ram_gb"] = round(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**30, 1)
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("SwapTotal:"):
+                out["swap_gb"] = round(int(line.split()[1]) / 2**20, 1)
+    except (OSError, ValueError):
+        pass
+    try:
+        out["free_disk_gb"] = round(shutil.disk_usage(prefix).free / 2**30, 1)
+    except OSError:
+        pass
+    return out
+
+
 def preflight(gpu: bool, dataset: Path | None, prefix: Path, log: Path) -> dict:
     for tool in ("git", "uv"):
         if shutil.which(tool):
@@ -368,8 +400,33 @@ def preflight(gpu: bool, dataset: Path | None, prefix: Path, log: Path) -> dict:
     if dataset is not None and not dataset.exists():
         raise Fail(f"the dataset path does not exist: {dataset}",
                    "check the path; it is the raw vendor output directory, not a file")
-    say(f"[1/5] preflight ok -- git, uv, C++{', NVIDIA GPU' if gpu else ', CPU only'}")
-    return {"gpu": gpu, "avx512": _has_avx512()}
+    res = resources(prefix)
+    ram, swap, disk = res.get("ram_gb"), res.get("swap_gb"), res.get("free_disk_gb")
+    say(f"[1/5] preflight ok -- git, uv, C++{', NVIDIA GPU' if gpu else ', CPU only'}"
+        + (f", {ram} GB RAM" if ram else "")
+        + (f" + {swap} GB swap" if swap else "")
+        + (f", {disk} GB free on {prefix}" if disk is not None else ""))
+    # Advisory, not a gate. Neither number has a verified minimum -- what is known is one end of
+    # the range: every machine this has installed on had more, and a 3 GB VM has been killed
+    # outright during step 5. So say what was measured and what that has cost someone, and carry
+    # on; refusing to install on a number nobody has established would be worse.
+    if ram and (ram + (swap or 0)) < 4:
+        msg = (f"[1/5] WARNING: {ram} GB of memory"
+               + (f" and {swap} GB of swap" if swap else " and no swap")
+               + ". Every machine this has installed on had more, and a VM this size has been "
+                 "killed during step 5, where the imports load most of the stack at once. A kill "
+                 "prints no error, so if this run stops without reaching [5/5], suspect that "
+                 "first. Nothing here can be made to need less; give the machine more memory.")
+        if "microsoft" in platform.release().lower() or "microsoft" in platform.version().lower():
+            msg += (" On WSL that is `[wsl2]` + `memory=8GB` in %UserProfile%\\.wslconfig on the "
+                    "Windows side, then `wsl --shutdown`.")
+        say(msg)
+    if disk is not None and disk < 2:
+        say(f"[1/5] WARNING: {disk} GB free on {prefix}. A CPU-only install measured 0.9 GB "
+            f"there and a GPU install is several times that, and uv's download cache "
+            f"(UV_CACHE_DIR, by default {Path.home() / '.cache' / 'uv'}) may be on another "
+            f"filesystem again.")
+    return {"gpu": gpu, "avx512": _has_avx512(), "resources": res}
 
 
 def _has_avx512() -> bool:
@@ -412,11 +469,40 @@ def get_source(prefix: Path, source: str, log: Path) -> Path:
 
 
 # ------------------------------------------------------------------------------------- 3 environment
-def probe(py: Path, mods) -> dict:
-    r = run([py, "-c", "MODS = %r\n" % (list(mods),) + PROBE])
-    if r.returncode != 0 or not r.stdout.strip():
-        return {"_error": (r.stderr or r.stdout)[-1500:]}
-    return json.loads(r.stdout.strip().splitlines()[-1])
+def probe(py: Path, mods, progress: str | None = None) -> dict:
+    """Import each module in a subprocess and report its version, or why it would not import.
+
+    With `progress`, each import is announced as it STARTS rather than after all of them finish.
+    That matters only when something goes wrong, and then it matters a lot: these imports pull in
+    most of the stack at once, so a machine that is going to be killed for memory is killed here,
+    and a killed process prints no error of its own. Without these lines the last thing on screen
+    is step 4 and nobody can say which import it died on -- which is exactly how one report of
+    this came back."""
+    code = "MODS = %r\nPROGRESS = %r\n" % (list(mods), progress) + PROBE
+    if progress is None:
+        r = run([py, "-c", code])
+        if r.returncode != 0 or not r.stdout.strip():
+            return {"_error": (r.stderr or r.stdout)[-1500:]}
+        return json.loads(r.stdout.strip().splitlines()[-1])
+    # Streamed, so the lines are out before the import that may not come back. stderr is merged
+    # rather than read afterwards: reading two pipes in sequence deadlocks the moment the one not
+    # being read fills up, and a failing import is exactly what writes a long traceback to it.
+    out: list[str] = []
+    p = subprocess.Popen([py, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, bufsize=1)
+    for line in p.stdout:                                     # type: ignore[union-attr]
+        line = line.rstrip("\n")
+        if line.startswith(progress):
+            say(line)
+        else:
+            out.append(line)
+    p.wait()
+    for line in reversed(out):                  # the JSON is last, unless something else spoke
+        try:
+            return json.loads(line)
+        except ValueError:
+            continue
+    return {"_error": "\n".join(out)[-1500:] or f"exit {p.returncode} with no output"}
 
 
 # A CPU install used to pin NOTHING: `uv pip install <src>` with no lock and no constraints. That
@@ -578,6 +664,10 @@ def wire(host: str, base: Path, src: Path, venv: Path, copy: bool, log: Path) ->
                 fh.write("\n[sandbox_workspace_write]\nnetwork_access = true\n")
             out["sandbox"] = f"network_access enabled in {cfg}"
 
+    # Recorded, not re-derived: which of the three branches above was taken depends on the host
+    # and on CODEX_HOME, and a later caller -- --check, the split-machine note -- has no business
+    # working that out a second time.
+    out["skills_dir"], out["agents_dir"] = str(sk), str(ag)
     out["mcp"] = register_mcp(host, cm, venv, log)
     say(f"[4/5] wiring: {len(out['skills'])} skills + {len(out['agents'])} agents into {sk.parent}, "
         f"cellman-kg MCP {out['mcp']}")
@@ -628,6 +718,86 @@ def detect_host() -> tuple[str, str]:
     return "claude", "nothing identified the host; defaulting to Claude Code"
 
 
+def host_here(host: str) -> str | None:
+    """What on THIS machine says the host agent runs here, or None when nothing does.
+
+    Not the same question as detect_host(), which picks WHICH host to wire for and falls back to a
+    default when nothing answers. This one admits that fallback for what it is. A host application
+    that runs the agent on one machine and executes code on another -- Qoka on Windows drives a WSL
+    distribution; a hosted runner does the same with a container -- leaves the agent simply not
+    here, and then everything wired into this machine's config directory is invisible to it for
+    good. That is not a failure anything later reports: the install succeeds, the skill is on disk,
+    and the only symptom is a slash command that never appears and an annotation that cannot
+    start."""
+    if host == "claude":
+        if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_ENTRYPOINT"):
+            return "this session is Claude Code (CLAUDECODE)"
+        exe = claude_cli()
+        return f"the claude executable is on this machine: {exe}" if exe else None
+    if os.environ.get("CODEX_SANDBOX") or os.environ.get("CODEX_SANDBOX_NETWORK_DISABLED"):
+        return "this session is codex (CODEX_SANDBOX)"
+    exe = shutil.which("codex")
+    return f"the codex executable is on this machine: {exe}" if exe else None
+
+
+def wsl_unc(path: str | Path) -> str | None:
+    """A path here as the Windows side sees it, or None when this is not a WSL distribution. In the
+    split case the agent is on that side, and this is the only route it has to a file written
+    here."""
+    distro = os.environ.get("WSL_DISTRO_NAME")
+    if not distro:
+        return None
+    return "\\\\wsl.localhost\\" + distro + str(path).replace("/", "\\")
+
+
+def split_note(host: str, wiring: dict, prefix: Path) -> str:
+    """What to do when the agent is not on the machine the install went onto."""
+    pre = "/" if host == "claude" else "$"
+    sk, ag, base = wiring.get("skills_dir"), wiring.get("agents_dir"), wiring.get("base")
+    if sk and ag:
+        where = f"    skills : {sk}\n    agents : {ag}"
+        unc = (f"\n  From the Windows side those two are\n    {wsl_unc(sk)}\n    {wsl_unc(ag)}\n"
+               if wsl_unc(sk) else "")
+    else:
+        # An install made before wire() recorded those two. Fall back to the config directory
+        # itself, and NOT to skill_md's parents: that path is resolved through the symlink, so it
+        # names the source checkout rather than the config directory, and copying from there would
+        # put the skills in the wrong tree on the other machine.
+        where = f"    config directory : {base or '(unknown)'}   (its skills/ and agents/)"
+        unc = (f"\n  From the Windows side: {wsl_unc(base)}\n" if base and wsl_unc(base) else "")
+    return f"""
+SEPARATE AGENT AND EXECUTION MACHINE
+  Nothing on this machine is the {host} host -- no executable, and no session environment -- so the
+  agent reading this is running somewhere else: another operating system, or a container. A host
+  application with its own run environment looks exactly like this. Qoka on Windows is one: the
+  agent runs on Windows, the code runs in a WSL distribution, and this is the WSL side.
+
+  The environment and the sources are in the right place -- the stage scripts run HERE, through
+  whatever mechanism you ran this installer through, and they need no host. Only the host-facing
+  files are in the wrong place:
+
+{where}
+{unc}
+  That is this machine's config directory, and your host reads its own. Two consequences:
+
+  1. {pre}{SKILL} will not appear in any session, now or later. Read the skill file instead -- its
+     path is in the block above, and it is the same instructions.
+  2. The annotate stage starts a second, headless {host} session with this machine's executable.
+     There is none, so launch_cellman.py stops before starting anything and prints its fallback.
+     The skill has a ladder for exactly this -- spawn annotate-lead yourself; failing that, read
+     its instructions from install.json's agent_md -- so the run is not blocked. Follow it.
+
+  Better: copy the contents of both directories into your own config directory, before the run
+  reaches the annotation. Then the first rung works and so does the slash command. Follow the
+  symlinks when you copy -- what is in those directories points back into the checkouts here, so
+  `cp -rL` and not `cp -r` -- and do it yourself: you know where your config directory is and this
+  installer cannot see it.
+
+  The cellman-kg MCP is optional either way: without it the skill uses `helper.py resolve-module`,
+  which is the same lookup. Its status on this machine was: {wiring.get('mcp', 'not registered')}
+"""
+
+
 def register_mcp(host: str, cm: Path, venv: Path, log: Path) -> str:
     """The read-only KG lookup as native tools. Skipping it breaks nothing -- the skill falls back to
     `helper.py resolve-module` -- so a failure here is reported, not fatal."""
@@ -666,7 +836,7 @@ def verify(venv: Path, src: Path, gpu: bool) -> dict:
     mods = ["ssaft", "ssaft.utils", "spatialdata", "spatialdata_io", "scanpy", "anndata"]
     if gpu:
         mods += ["torch", "rapids_singlecell", "cupy"]
-    rep = probe(py, mods)
+    rep = probe(py, mods, progress="[5/5]")
     missing = [m for m in mods if str(rep.get(m, "MISSING")).startswith("MISSING")]
     if missing:
         raise Fail(f"the environment is incomplete: {', '.join(missing)} did not import",
@@ -674,6 +844,7 @@ def verify(venv: Path, src: Path, gpu: bool) -> dict:
                    f"{rep.get(missing[0], '')[:200]}")
 
     helper = src / "CeLLMan" / "scripts" / "helper.py"
+    say("[5/5] helper.py --help")
     if run([py, helper, "--help"]).returncode != 0:
         raise Fail("CeLLMan's helper.py does not run in this environment",
                    f"check it by hand: {py} {helper} --help")
@@ -682,6 +853,7 @@ def verify(venv: Path, src: Path, gpu: bool) -> dict:
     # nobody has run: the failure that prompted this check imported cleanly and died in
     # sc.pp.neighbors, and two separate sessions then blamed the two packages that DID match the
     # lock, because nothing told them which ones did not. So name the drift.
+    say("[5/5] comparing the installed versions with the lock")
     drift = version_drift(py, src)
     if drift:
         rep["version_drift"] = {k: list(v) for k, v in drift.items()}
@@ -748,7 +920,7 @@ def version_drift(py: Path, src: Path) -> dict:
 
 
 # -------------------------------------------------------------------------------------------- main
-def ready(dataset, venv, src, wiring, host):
+def ready(dataset, venv, src, wiring, host, prefix, here):
     pre = "/" if host == "claude" else "$"
     ds = str(dataset) if dataset else "<dataset path>"
     print(f"""
@@ -767,13 +939,19 @@ Next, in THIS session -- read the skill's instructions and follow them:
   Read that file now and do what it says. It is the whole procedure: it inspects the dataset, asks
   the user every run decision, then runs the stages. Files it names under references/ sit in the
   same directory -- read them when it tells you to. Do not improvise the run from this summary.
-
-Do not wait for {pre}{SKILL} to appear in this session. It will not: a host freezes its skill list
-at startup, and the skill was installed after this session began. The file above is the same
-instructions; {pre}{SKILL} is only the shortcut, and it works in the NEXT session:
+""", flush=True)
+    # The next-session promise holds only where the host is on this machine. Where it is not it is
+    # false in both directions -- the shortcut never arrives, and the annotation has a second
+    # problem waiting for it -- so that paragraph is replaced there rather than qualified.
+    if here:
+        print(f"""Do not wait for {pre}{SKILL} to appear in this session. It will not: a host
+freezes its skill list at startup, and the skill was installed after this session began. The file
+above is the same instructions; {pre}{SKILL} is only the shortcut, and it works in the NEXT session:
 
   {pre}{SKILL} Run SSAF-T on {ds}
 """, flush=True)
+    else:
+        print(split_note(host, wiring, prefix), flush=True)
 
 
 def main():
@@ -800,11 +978,20 @@ def main():
                          "inside scanpy, scipy, sklearn or numpy")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
+    if a.json:
+        global _progress_to
+        _progress_to = sys.stderr
 
     host = a.host
     if host == "auto":
         host, why = detect_host()
         say(f"host: {host} -- {why}; pass --host to override")
+    # Whether the host is on THIS machine is a different question from which host it is, and the
+    # answer changes what the install can promise: see host_here().
+    here = host_here(host)
+    say(f"host location: {here}" if here
+        else f"host location: no {host} executable and no {host} session on this machine -- the "
+             f"agent is running elsewhere; see the note at the end")
     # Home-directory installs by default, for both hosts: ~/.claude/{skills,agents} for Claude Code,
     # ~/.agents/skills + ~/.codex/agents for codex and the other agents-compatible hosts. A
     # repository-local .claude/ or .agents/ only ties the skill to one directory, so project scope
@@ -841,10 +1028,13 @@ def main():
         if a.repair:
             if not (venv / "bin" / "python").exists():
                 raise Fail(f"no environment at {venv}", "run this script without --repair")
-            if record.exists():
-                src = Path(json.loads(record.read_text())["source"])
+            info = json.loads(record.read_text()) if record.exists() else {}
+            if info.get("source"):
+                src = Path(info["source"])
+            if a.gpu is None and "gpu" in info:
+                gpu = bool(info["gpu"])
             fixed = repair_env(venv / "bin" / "python", src, log, prefix)
-            rep = verify(venv / "bin" / "python", src, gpu)
+            rep = verify(venv, src, gpu)
             if a.json:
                 print(json.dumps({"ok": True, "repaired": fixed, "report": rep}, indent=1))
             elif not fixed:
@@ -859,8 +1049,14 @@ def main():
                 raise Fail(f"no environment at {venv}", "run this script without --check")
             # --ssaft-source may have pointed at a checkout outside the prefix, so the last
             # successful run is what knows where the source actually is.
-            if record.exists():
-                src = Path(json.loads(record.read_text())["source"])
+            info = json.loads(record.read_text()) if record.exists() else {}
+            if info.get("source"):
+                src = Path(info["source"])
+            # And the same for the GPU stack. --check must verify what was INSTALLED, which is not
+            # what this machine happens to have: a CPU-only install on a GPU host would otherwise
+            # be checked against torch and cupy and reported incomplete for not having them.
+            if a.gpu is None and "gpu" in info:
+                gpu = bool(info["gpu"])
             rep = verify(venv, src, gpu)
             # The install can be healthy and still be wired where nothing reads. A host that sets
             # CLAUDE_CONFIG_DIR after the install -- or an install made before the host did --
@@ -885,13 +1081,19 @@ def main():
                 raise Fail(f"{len(rep['version_drift'])} package(s) differ from the verified lock "
                            f"(listed above); clustering and mapping are only tested at those versions",
                            f"run: python3 {Path(__file__).resolve()} --repair")
-            info = json.loads(record.read_text()) if record.exists() else {}
             live = run(["git", "-C", str(src), "rev-parse", "--short", "HEAD"]).stdout.strip()
             if a.json:
-                print(json.dumps({"ok": True, "source": str(src), "report": rep,
-                                  "source_commit": live,
-                                  "source_commit_at_install": info.get("source_commit", ""),
-                                  "skill_md": info.get("skill_md", "")}, indent=1))
+                out = {"ok": True, "source": str(src), "report": rep,
+                       "source_commit": live,
+                       "source_commit_at_install": info.get("source_commit", ""),
+                       "skill_md": info.get("skill_md", ""),
+                       "host_on_this_machine": bool(here)}
+                # The skill calls --check with --json, so this is the form most callers will ever
+                # see it in. Printing the note only for human eyes put it exactly where nobody
+                # reads it.
+                if not here:
+                    out["note"] = split_note(host, info.get("wiring") or {}, prefix)
+                print(json.dumps(out, indent=1))
             else:
                 # The same handle the full run prints. A caller that skipped the install still has
                 # to be able to reach the instructions, whichever way its session can load them.
@@ -899,6 +1101,11 @@ def main():
                       f"  skill     : {info.get('skill_md', '(unknown -- re-run without --check)')}\n"
                       f"  SSAF-T    : {src} @ {live or '(not a git checkout)'}\n",
                       flush=True)
+                # The one thing a healthy install cannot tell you itself. A repeat run never sees
+                # the READY block -- that is the whole point of --check -- so this is the only
+                # place the split case can be said on every run but the first.
+                if not here:
+                    print(split_note(host, info.get("wiring") or {}, prefix), flush=True)
             return
         env_info = preflight(gpu, a.dataset, prefix, log)
         src = get_source(prefix, a.ssaft_source, log)
@@ -922,11 +1129,20 @@ def main():
                   # The host binary, so a later session can start a headless one without depending
                   # on PATH -- the VS Code extension never puts `claude` there.
                   "claude_cli": claude_cli() or "",
+                  # False means the skills and agents were wired onto a machine the agent cannot
+                  # read. --check re-measures rather than trusting this -- the agent could be
+                  # anywhere next time -- but a bug report needs to know how the install itself saw
+                  # it.
+                  "host_on_this_machine": bool(here),
+                  # What the machine had at install time. A stage killed for memory three hours
+                  # later has nothing of its own to say either, and this is where that report
+                  # starts.
+                  "resources": env_info.get("resources", {}),
                   "gpu": gpu, "wiring": wiring, "report": rep}
         record.write_text(json.dumps(result, indent=1))
         if a.json:
             print(json.dumps(result, indent=1))
-        ready(a.dataset, venv, src, wiring, host)
+        ready(a.dataset, venv, src, wiring, host, prefix, here)
     except Fail as e:
         msg = {"ok": False, "problem": e.what, "fix": e.fix, "log": str(log)}
         if e.facts:

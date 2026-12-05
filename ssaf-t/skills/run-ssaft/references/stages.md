@@ -8,7 +8,7 @@ Which stages a run has is decided once, by `make_config.py`, and recorded as `ru
 depends on the platform and the dimension, on whether the user turned tiling or segmentation off, and
 on where the nuclei come from.
 
-| stage | platforms | reads | writes, under `units/<unit>/` | typical time |
+| stage | platforms | reads | writes, in the unit's directory | typical time |
 |---|---|---|---|---|
 | `load` | all | the raw dataset, via `spatialdata_io` | `ssaft_sdata.zarr` | minutes (CosMx: one store per FOV) |
 | `zstack` | transcript, 3D | the z-stack files | `images['ssaft_zstack']` in the store | minutes, and the disk the run estimate allows for |
@@ -21,6 +21,32 @@ on where the nuclei come from.
 | `filter` | all | the store | `ssaft_store/filtered_celltype_maps`, `labels['ssaft_celltype_map']`, `images['ssaft_celltype_map_rgb']` | seconds to minutes |
 | `nuclei` | where `segment.nuclei_source` names a segmenter | the morphology image | `points['ssaft_nuclei']` -- one centroid per nucleus | minutes, plus a one-off install |
 | `segment` | all, where chosen | the store and the nuclei | `shapes['ssaft_cell_boundaries_2d']` (and the 3D pair), `tables['ssaft_cells']`, `ssaft_cells.h5ad` | minutes |
+
+## Where a unit's files are
+
+A **unit** is one section. Almost every run has exactly one, so **the unit's directory is the run
+directory itself** -- `RUN/ssaft_sdata.zarr`, `RUN/plots/`, `RUN/annotation_out/`.
+
+CosMx is the exception: `load` makes one unit per FOV, named by the data, so those go in
+`RUN/units/<fov>/` to keep FOV names away from `run.json`, `state.json` and `cellman/`.
+
+Which of the two a run uses is settled once, by `make_config.py`, and recorded as `run.json`
+`units_dir`. Nothing infers it, and `make_config.udir(cfg, unit)` is the only code that reads it --
+a run started before this layout existed keeps `units/sample/`, and resuming it still works.
+
+The run directory's own bookkeeping sits beside the unit's files:
+
+| | |
+|---|---|
+| `inspect.json` | what `inspect_dataset.py` measured about the dataset |
+| `answers.json` | only what the user chose; everything else keeps its platform default |
+| `run.json` | the answers merged over the defaults -- what every script reads |
+| `state.json` | per unit and stage: running / done / failed, timings, log path |
+| `cellman/` | the annotation caller: `prompt.md`, `caller.jsonl`, `caller.pid` while it runs, and `questions/` + `answers/`, the relay |
+| `.state.lock` | `state.json` is written by several processes at once |
+
+One more lock sits **outside** the run directory, in its parent: `.heavy_stage.lock` keeps two runs
+of a batch off the GPU at the same time.
 
 ## One store, named as the notebooks name it
 
@@ -89,7 +115,7 @@ does this.
 
 ## Figures
 
-`make_plots.py` writes them into `units/<unit>/plots/`, and `downsample` and `filter` call it
+`make_plots.py` writes them into the unit's `plots/`, and `downsample` and `filter` call it
 themselves, with the revision and column the run is currently on. **A figure is a report on a stage, never part of it**: if one fails the stage is still
 done, and the log says so.
 
@@ -120,7 +146,7 @@ transcript platforms, which keep no field, it is the marker transcripts' own smo
 
 The run is finished and its result is one store. What to hand the user:
 
-- the store's full path, `units/<unit>/ssaft_sdata.zarr`, and what is in it;
+- the store's full path, `RUN/ssaft_sdata.zarr` (CosMx: `RUN/units/<fov>/`), and what is in it;
 - `plots/`, with the newest revision named;
 - the viewer, <https://ssaf.pnucolab.com/T/viewer> -- stating that the public instance is a
   **catalog**: it serves the published datasets by id and takes no path from the browser, so it
@@ -141,7 +167,7 @@ Read `status.py` -> `failed[].error` and `log_tail` first.
 | `markers from ... do not land on the cell-type map` (segment) | the nuclei file is in a different frame than declared | ask for the right frame (`segment.nuclei_frame`: `image` or `um`) or an offset (`segment.nuclei_offset_px` -- an ENACT crop origin, for instance) |
 | `no nuclei for <platform>` | `segment.nuclei_source` is `vendor` on a platform that ships none | re-answer it: a segmenter, a polygon file, or `none` |
 | the nucleus segmentation found nothing, or implausibly many | the diameter or the model is wrong for this image | re-run the `nuclei` stage alone with `segment.nuclei_diameter_um` or `segment.nuclei_model` corrected; nothing before it is invalidated |
-| installing a segmenter failed | no `uv`, or no wheel for this platform | the log is `units/<unit>/logs/nuclei_install.log`; offer a polygon file instead |
+| installing a segmenter failed | no `uv`, or no wheel for this platform | the log is the unit's `logs/nuclei_install.log`; offer a polygon file instead |
 | `no annotated h5ad` (map) | the annotation has not finished, or it failed | check `status.py` -> `annotation` |
 | the caller ended with no outputs (`fix annotate`) | the CeLLMan run stopped: a hard-stop input check, no module for the tissue, a tool permission | show `caller_result` and the end of `cellman/caller.jsonl`. Relaunch only once the cause is fixed. |
 | `ssaft X does not satisfy run.json ssaft_requires` | the environment moved under the skill | `bootstrap.py` to update it, then re-run the stage |

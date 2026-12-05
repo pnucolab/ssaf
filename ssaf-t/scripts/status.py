@@ -22,8 +22,12 @@ import argparse
 import fcntl
 import json
 import os
+import sys
 from datetime import datetime
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import make_config as mc    # noqa: E402  -- the run directory's layout, defined once
 
 
 def alive(pid) -> bool:
@@ -87,7 +91,7 @@ def report(run: Path, tail_n: int = 15) -> dict:
                 qs.append(json.loads(q.read_text()))
         per = {}
         for u in units:
-            out = run / "units" / u / "annotation_out"
+            out = mc.udir(cfg, u) / "annotation_out"
             anno = sorted(out.glob("*_annotated.h5ad")) if out.exists() else []
             # consensus_report.md and celltype_confidence.csv exist only when the run was an
             # ensemble (replicates > 1). They are what records where the judges disagreed, so the

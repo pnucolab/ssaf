@@ -156,6 +156,23 @@ def stereoseq(p: Path) -> dict | None:
                            he=[r for r in regist if "HE_" in r]))
 
 
+# The detectors, in the order they are tried, defined once. make_batch.py walks a tree with the
+# same set and used to carry its own copy of this tuple, which is one list for a new platform to be
+# added to and one for it to be forgotten in.
+DETECTORS = (xenium, merscope, cosmx, visiumhd, stereoseq)
+
+
+def detect_at(p: Path) -> dict | None:
+    for fn in DETECTORS:
+        try:
+            rep = fn(p)
+        except Exception:  # noqa: BLE001
+            rep = None
+        if rep:
+            return rep
+    return None
+
+
 def gpus() -> list:
     try:
         r = subprocess.run(["nvidia-smi", "--query-gpu=index,name,memory.total,memory.used,utilization.gpu",
@@ -180,14 +197,35 @@ def main():
     if not p.is_dir():
         print(json.dumps({"platform": "unknown", "supported": False, "problem": f"{p} is not a directory"}))
         sys.exit(1)
-    rep = None
-    for fn in (xenium, merscope, cosmx, visiumhd, stereoseq):
-        rep = fn(p)
-        if rep:
-            break
+    rep = detect_at(p)
+    # A dataset that arrived as a zip usually sits one directory below the path the user gives:
+    # unzipping x.zip makes x/x/, and a zip made on macOS leaves a __MACOSX/ beside it. Nothing
+    # about that is the user's mistake, and "no layout recognised" is a poor answer to it -- so
+    # look one level down before giving up. Every later stage takes its dataset path from the
+    # `path` field below, so correcting it here corrects the whole run.
+    nested = []
+    if not rep:
+        try:
+            subs = [d for d in sorted(p.iterdir())
+                    if d.is_dir() and d.name != "__MACOSX" and not d.name.startswith(".")]
+        except OSError:
+            subs = []
+        nested = [(d, r) for d in subs for r in (detect_at(d),) if r]
+    if len(nested) == 1:
+        d, rep = nested[0]
+        rep["given_path"] = str(p)
+        rep["note"] = (f"the path given holds no dataset of its own; the vendor files are one "
+                       f"level down, in {d.name}/. This report is for that directory, and every "
+                       f"path in it -- `path` included -- is the one to use from here on.")
+        p = d
     rep = rep or {"platform": "unknown", "supported": False,
-                  "problem": "no Xenium / MERSCOPE / CosMx / Visium HD / Stereo-seq layout recognised",
+                  "problem": "no Xenium / MERSCOPE / CosMx / Visium HD / Stereo-seq layout recognised"
+                             + (f", here or in any one subdirectory ({len(nested)} of them hold a "
+                                f"dataset each, so this path is a COLLECTION, not a dataset -- "
+                                f"make_batch.py is what runs several)" if len(nested) > 1 else ""),
                   "listing": sorted(x.name for x in p.iterdir())[:60]}
+    if len(nested) > 1:
+        rep["datasets_below"] = [str(d) for d, _ in nested]
     rep["path"] = str(p)
     if not a.no_size:
         rep["size_gb"] = _size_gb(p)

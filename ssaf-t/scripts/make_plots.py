@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Write a run's quality-control figures, as PNGs under units/<unit>/plots/.
+"""Write a run's quality-control figures, as PNGs under the unit's plots/.
 
 Run it with the Python of the SSAF-T environment (run.json "python"):
 
@@ -29,7 +29,11 @@ import argparse
 import json
 import os
 import re
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import make_config as mc    # noqa: E402  -- the run directory's layout, defined once
 
 os.environ.setdefault("NUMPY_MADVISE_HUGEPAGE", "0")
 
@@ -46,7 +50,7 @@ def log(*a):
 def open_run(cfg, unit, revision):
     import spatialdata as sd
     import ssaft
-    udir = Path(cfg["run_dir"]) / "units" / unit
+    udir = mc.udir(cfg, unit)
     an = ssaft.Analysis(ssaft.Dataset(str(udir / "ssaft_store")), ncores=cfg["ncores"])
     sdata = sd.read_zarr(str(udir / "ssaft_sdata.zarr"))
     top = udir / "plots"

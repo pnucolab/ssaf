@@ -42,6 +42,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import make_config as mc    # noqa: E402  -- the run directory's layout, defined once
+
 os.environ.setdefault("NUMPY_MADVISE_HUGEPAGE", "0")
 
 # Each entry: the interpreter the package can live on, the pinned packages, and the driver that turns
@@ -377,7 +380,7 @@ def main():
     import pandas as pd
 
     cfg = json.loads(a.config.read_text())
-    udir = Path(cfg["run_dir"]) / "units" / a.unit
+    udir = mc.udir(cfg, a.unit)
     zarr = udir / "ssaft_sdata.zarr"
     log_path = udir / "logs" / "nuclei_install.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)

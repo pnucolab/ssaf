@@ -12,19 +12,20 @@ map filter nuclei segment.  'nuclei' is present only when segment.nuclei_source 
 segmenter, which is the case where the platform ships no nuclei of its own.
 
 Every stage of every unit writes:
-  RUN_DIR/state.json                      status per unit and stage (running / done / failed), timings,
-                                          a short summary, the log path
-  RUN_DIR/units/<unit>/logs/<stage>.log   the stage's stdout/stderr (this process tees into it)
+  RUN_DIR/state.json              status per unit and stage (running / done / failed), timings,
+                                  a short summary, the log path
+  <unit dir>/logs/<stage>.log     the stage's stdout/stderr (this process tees into it)
 
-A unit is one independent analysis: 'sample' for every platform except CosMx, which has one unit per
-field of view ('fov<N>'). Per unit:
-  units/<unit>/ssaft_sdata.zarr   the SpatialData (inputs + every SSAF-T element written back)
-  units/<unit>/crops/             tiles (when tiling)
-  units/<unit>/ssaft_store/       the SSAF-T zarr store
-  units/<unit>/anchors.h5ad       downsampled anchors
-  units/<unit>/<species>_<organ>_cls.h5ad   clustered anchors = the CeLLMan input
-  units/<unit>/annotation_out/    CeLLMan output
-  units/<unit>/ssaft_cells.h5ad   segmented cells
+A unit is one independent analysis. Every platform but CosMx has exactly one, 'sample', and its
+files sit in RUN_DIR itself; CosMx has one unit per field of view and puts each in
+RUN_DIR/units/fov<N>/. make_config.udir() decides which, from run.json "units_dir". Per unit:
+  ssaft_sdata.zarr   the SpatialData (inputs + every SSAF-T element written back)
+  crops/             tiles (when tiling)
+  ssaft_store/       the SSAF-T zarr store
+  anchors.h5ad       downsampled anchors
+  <species>_<organ>_cls.h5ad   clustered anchors = the CeLLMan input
+  annotation_out/    CeLLMan output
+  ssaft_cells.h5ad   segmented cells
 
 Exit code: 0 all requested stages done, 1 a stage failed (state.json + log say which and why).
 """
@@ -42,6 +43,9 @@ import sys
 import time
 import traceback
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import make_config as mc    # noqa: E402  -- the run directory's layout is defined there, once
 
 os.environ.setdefault("NUMPY_MADVISE_HUGEPAGE", "0")   # large numpy allocations can stall for minutes otherwise
 
@@ -99,10 +103,7 @@ class Run:
         return self.units()
 
     def udir(self, unit) -> Path:
-        if unit == "*":
-            (self.dir / "logs").mkdir(parents=True, exist_ok=True)
-            return self.dir
-        d = self.dir / "units" / unit
+        d = self.dir if unit == "*" else mc.udir(self.cfg, unit)
         (d / "logs").mkdir(parents=True, exist_ok=True)
         return d
 
@@ -116,7 +117,8 @@ class Run:
         return self.udir(unit) / "ssaft_store"
 
     def cls_path(self, unit) -> Path:
-        return self.udir(unit) / f"{self.cfg['species']}_{self.cfg['organ']}_cls.h5ad"
+        self.udir(unit)                     # the directory and its logs/ exist from here on
+        return mc.cls_h5ad(self.cfg, unit)
 
 
 class Tee:

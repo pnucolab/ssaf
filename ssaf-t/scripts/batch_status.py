@@ -20,6 +20,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import make_batch    # noqa: E402
+import make_config as mc    # noqa: E402  -- the run directory's layout
 import status as st  # noqa: E402
 
 
@@ -75,7 +76,8 @@ def main():
             out["done"].append({"name": name, "hours": s.get("hours")})
         elif status == "prepared":
             out["prepared"].append({"name": name, "hours": s.get("hours"),
-                                    "cls_h5ad": str(next((make_batch.runs_root(batch) / name / "units").glob("*/*_cls.h5ad"), ""))})
+                                    "cls_h5ad": str(next((p for d in mc.unit_dirs(make_batch.runs_root(batch) / name)
+                                                       for p in d.glob("*_cls.h5ad")), ""))})
     hours = [d["hours"] for d in out["done"] if d.get("hours")] or \
         [d["hours"] for d in out["prepared"] if d.get("hours")]
     if hours:

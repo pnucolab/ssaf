@@ -44,8 +44,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import tarfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import make_config as mc    # noqa: E402  -- the run directory's layout, defined once
 
 # What finalize archives and deletes. Anything missing from here is restored from the tarball.
 WORK = ("_annotate_state.json", "_annotate_decisions.json", "_annotate_violations.json")
@@ -198,7 +202,7 @@ def main():
     a = ap.parse_args()
 
     cfg = json.loads(a.config.read_text())
-    udir = Path(cfg["run_dir"]) / "units" / a.unit
+    udir = mc.udir(cfg, a.unit)
     out = udir / "annotation_out"
     if not out.is_dir():
         raise SystemExit(json.dumps({"ok": False, "error": f"{out} does not exist; the annotation has "
@@ -229,7 +233,7 @@ def main():
         raise SystemExit(json.dumps({**rep, "ok": False}))
 
     if a.request:
-        cls = udir / f"{cfg['species']}_{cfg['organ']}_cls.h5ad"
+        cls = mc.cls_h5ad(cfg, a.unit)
         tissue = f"{cfg['species']}, {cfg['organ']}" + (
             f", {cfg['condition']}" if cfg.get("condition") not in (None, "normal") else "")
         note = (f"input anchors are an SSAF-T spatial vector field ({cfg['platform']}, "
