@@ -45,6 +45,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import make_config as mc    # noqa: E402  -- the run directory's layout, defined once
+from host_runtime import codex_command, codex_paths, in_codex
 
 HERE = Path(__file__).resolve().parent
 
@@ -140,6 +141,28 @@ write. Ask them directly, in English, and carry on with their answer.
 """
 
 
+CODEX_WAIT = """
+Use Codex's agent spawn and wait tools. Wait for every agent to finish before ending your turn.
+For the caller's two read-only KG lookups, use helper.py modules and resolve-module with the
+provided environment's Python. Native MCP tools may require interactive approval even when
+approval_policy is never; this headless session cannot supply it. The CLI helper is the skill's
+supported equivalent. Pass the resolved server URL and module to the lead and its judges.
+Keep the lead and its judges alive across rounds; send follow-up work to the same judges.
+Do not use Claude's run_in_background argument. Respect the available concurrency limit: queue
+datasets as needed so each lead has room for its judges. Agent names come from their TOML name
+fields: annotate_lead and annotate_expert. If a custom type is unavailable, read the corresponding
+agent instructions and pass them to a generic agent; keep the same ownership and judging method.
+"""
+
+
+def host_instructions(text: str, host: str) -> str:
+    if host != "codex":
+        return text
+    start = text.index("**Spawn every agent with")
+    end = text.index("\n\n", start)
+    return text[:start] + CODEX_WAIT.strip() + text[end:]
+
+
 def build_prompt(cfg: dict, run_dir: Path, host: str, helper: Path, units: list[str],
                  in_session: bool = False) -> str:
     ann = cfg["annotate"]
@@ -200,8 +223,8 @@ def build_prompt(cfg: dict, run_dir: Path, host: str, helper: Path, units: list[
         # The skill invocation is dropped: in this mode the caller IS the session reading this, and
         # it either spawns annotate-lead or follows the agent's own instructions.
         lines[0] = lines[0][len(head):]
-        return "\n".join(lines) + "\n" + IN_SESSION.format(helper=helper)
-    return "\n".join(lines) + "\n" + AUTONOMY.format(
+        return "\n".join(lines) + "\n" + host_instructions(IN_SESSION, host).format(helper=helper)
+    return "\n".join(lines) + "\n" + host_instructions(AUTONOMY, host).format(
         helper=helper, relay=HERE / "relay.py", cdir=run_dir / "cellman")
 
 
@@ -216,6 +239,38 @@ FALLBACK = (
 )
 
 
+def resolve_host(explicit: str | None, cfg: dict, prefix: Path) -> tuple[str, str]:
+    """Which agent CLI runs the annotation, and what said so.
+
+    run.json carries null unless the user chose one, because a configuration file written on one
+    machine cannot know what is installed on this one. The install record is asked next -- it names
+    the host the skills were actually wired for, which is the host whose session can load them --
+    and only then this process's own environment. The order matters: a wrong answer here starts a
+    CLI that is not there, or one whose config directory holds none of the skills.
+
+    `bootstrap.detect_host` is the authority on the environment tests; this repeats only the two
+    that cost nothing, and falls back to claude exactly as it does."""
+    if explicit:
+        return explicit, "--host"
+    chosen = (cfg.get("annotate") or {}).get("host")
+    if chosen:
+        return chosen, "run.json"
+    try:
+        info = json.loads((prefix / "install.json").read_text())
+    except (OSError, ValueError):
+        info = {}
+    recorded = info.get("host") or (info.get("wiring") or {}).get("host")
+    if recorded:
+        return recorded, "install.json"
+    if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_ENTRYPOINT"):
+        return "claude", "CLAUDECODE"
+    if in_codex():
+        return "codex", "this session is Codex"
+    if shutil.which("codex") and not shutil.which("claude"):
+        return "codex", "codex is on PATH and claude is not"
+    return "claude", "nothing identified the host"
+
+
 def skill_dir(host: str) -> Path:
     """Where the headless session will look for its skills.
 
@@ -225,18 +280,18 @@ def skill_dir(host: str) -> Path:
     if host == "claude":
         cfg = os.environ.get("CLAUDE_CONFIG_DIR")
         return (Path(cfg).expanduser() if cfg else Path.home() / ".claude") / "skills"
-    codex_home = os.environ.get("CODEX_HOME")
-    return (Path(codex_home).expanduser() / "skills" if codex_home
-            else Path.home() / ".agents" / "skills")
+    return codex_paths()[0]
 
 
-def headless_works(exe: str, host: str) -> tuple[bool, str]:
+def headless_works(exe: str, host: str, run_dir: Path | None = None,
+                   model: str | None = None) -> tuple[bool, str]:
     """Can this machine actually run a headless session? Asks it to, which is the only honest test.
 
     Checked rather than assumed because the failure it catches is silent: the launch succeeds, the
     session dies on a login prompt, and nothing downstream notices."""
     cmd = ([exe, "-p", "Reply with exactly: READY", "--output-format", "text"] if host == "claude"
-           else [exe, "exec", "--skip-git-repo-check", "Reply with exactly: READY"])
+           else codex_command(exe, run_dir or Path.cwd(), "Reply with exactly: READY",
+                              model=model, json_output=False))
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=180,
                            stdin=subprocess.DEVNULL)
@@ -245,7 +300,14 @@ def headless_works(exe: str, host: str) -> tuple[bool, str]:
     except OSError as e:
         return False, f"{type(e).__name__}: {e}"
     out = (r.stdout or "") + (r.stderr or "")
-    return ("READY" in out and r.returncode == 0), out.strip()[-700:]
+    if r.returncode == 0 and "READY" in (r.stdout or ""):
+        return True, "READY"
+    # Startup warnings often come AFTER the real API/auth error. Keep error records ahead of
+    # the log tail, otherwise an unsupported model looks like a harmless file-watcher warning.
+    errors = [line for line in out.splitlines()
+              if any(w in line.lower() for w in ("error", "unauthorized", "not supported", "requires a newer"))]
+    detail = "\n".join(errors) if errors else out.strip()
+    return False, f"exit {r.returncode}: {detail[-4000:]}"
 
 
 def main():
@@ -268,7 +330,7 @@ def main():
 
     cfg = json.loads(a.config.read_text())
     run_dir = Path(cfg["run_dir"])
-    host = a.host or cfg["annotate"].get("host", "claude")
+    host, host_why = resolve_host(a.host, cfg, a.prefix.expanduser())
     cdir = run_dir / "cellman"
     (cdir / "questions").mkdir(parents=True, exist_ok=True)
     (cdir / "answers").mkdir(parents=True, exist_ok=True)
@@ -323,10 +385,7 @@ def main():
             cmd += ["--model", a.model]
     else:
         exe = shutil.which("codex")
-        cmd = [exe or "codex", "exec", "-C", str(run_dir), "-s", "workspace-write", "--json",
-               "--skip-git-repo-check", prompt]
-        if a.model:
-            cmd[2:2] = ["-m", a.model]
+        cmd = codex_command(exe or "codex", run_dir, prompt, model=a.model)
     if exe is None:
         raise SystemExit(json.dumps(
             {"ok": False, "error": f"the {host} executable was not found "
@@ -344,30 +403,35 @@ def main():
     # the launch looks successful. A filesystem check costs nothing and catches exactly that;
     # it is the install being wired to the wrong config directory, not a problem with this run.
     sk = skill_dir(host) / ("annotate-reference-mode" if cfg["annotate"].get("reference_h5ad")
-                            else "annotate-mode")
-    if not sk.exists():
+                            else "annotate-mode") / "SKILL.md"
+    if not sk.is_file():
         raise SystemExit(json.dumps(
             {"ok": False, "error": f"the headless session would not find its skill: {sk} does not "
                                    f"exist",
              "detail": f"this host reads {skill_dir(host).parent}, and the annotation skill is not "
                        f"wired into it. The session would start and exit at once with 'Unknown "
                        f"command'.",
-             "fix": "re-run bootstrap.py: it wires into the directory this host actually reads "
+             "fix": "run bootstrap.py --rewire with the same --prefix and --host: it wires into the directory this host actually reads "
                     "(CLAUDE_CONFIG_DIR / CODEX_HOME when they are set). Do not symlink the skill "
                     "by hand -- the installer owns the wiring, and an install.json that disagrees "
                     "with the filesystem is the thing that caused this."}))
 
     if not a.no_probe and not a.dry_run:        # --dry-run starts nothing, so it costs nothing
-        ok, detail = headless_works(exe, host)
+        ok, detail = headless_works(exe, host, run_dir=run_dir, model=a.model)
         if not ok:
             raise SystemExit(json.dumps(
                 {"ok": False, "error": f"{exe} cannot run a headless session here",
                  "detail": detail, "fallback": FALLBACK}))
 
     if a.dry_run:
-        print(json.dumps({"ok": True, "dry_run": True, "host": host, "units": units,
-                          "helper": str(helper), "replicates": cfg["annotate"].get("replicates", 3),
-                          "cmd": cmd[:2] + ["<prompt>"] + cmd[3:]}, indent=1))
+        # By VALUE, not by position: the prompt is argv[2] for claude and the LAST argument for
+        # codex, so hiding index 2 printed a codex command with its `-C` replaced by "<prompt>"
+        # and the real prompt still in it -- a command that was never the one about to run.
+        shown = ["<prompt>" if c == prompt else c for c in cmd]
+        print(json.dumps({"ok": True, "dry_run": True, "host": host, "host_why": host_why,
+                          "units": units, "helper": str(helper),
+                          "replicates": cfg["annotate"].get("replicates", 3),
+                          "cmd": shown}, indent=1))
         print("\n" + prompt)
         return
 

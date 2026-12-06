@@ -41,6 +41,12 @@ every step below and for the skill you hand the run to.
 
 ## First: is this machine already set up?
 
+Select the host running this conversation, not whichever CLI happens to be installed. On Codex,
+append `--host codex` to EVERY bootstrap command below, including `--check`, `--repair` and
+`--rewire`. On Claude Code, use `--host claude`. Keep a non-default `--prefix` on every call too.
+The installer also detects session identifiers, but an explicit host works in wrappers that hide
+those identifiers.
+
 Steps 1 and 2 are the installation, and on most runs it has already happened -- the user pastes the
 same prompt for every dataset, and only the first one installs anything. One command tells you which
 run this is:
@@ -80,8 +86,8 @@ run's setup: three commands, a couple of seconds. Reinstalling "to be safe" cost
 changes nothing the pull did not already.
 
 If the `pull` reports that the skill files changed, say so in one line: the session you are in
-loaded the old skill at startup, and the new one applies from the next session. Carry on with this
-run regardless -- the stage scripts are read fresh each time, so the fixes in them are already live.
+may still hold previously loaded instructions. Re-read `skill_md` now and continue with the updated
+instructions; stage scripts are read fresh on each invocation.
 
 **If `--check` reports that packages differ from the verified lock**, that is the one problem with
 its own quick fix -- a CPU-only install resolves package versions freely and can land on a
@@ -95,6 +101,10 @@ python3 "<its "bootstrap" value>" --repair
 Then go to step 3. Tell the user which packages moved, in one line. Do not reinstall from scratch
 for this, and never hand them a `pip install` to paste -- the installer owns package versions, which
 is the whole point of there being a lock.
+
+**If `--check` reports an incomplete skill/agent bundle**, run the same bootstrap with `--rewire`
+and the selected host, then `--check` again. This registers the existing environment with a new
+host or repairs missing links without updating source or reinstalling any Python package.
 
 **If the file does not exist**, or `--check` reports anything else, this is a first install or a
 broken one: start at step 1. (A different `--prefix` on the original install puts the record
@@ -206,6 +216,7 @@ Useful flags, only when the situation calls for one:
 | `--prefix DIR` | the environment and the clone go somewhere other than `~/.ssaf-t` |
 | `--ssaft-source DIR` | SSAF-T is already checked out locally and should be installed from there |
 | `--check` | verify an existing installation without changing anything |
+| `--rewire` | register an existing environment with the selected host without rebuilding packages |
 
 ## 3. Load the skill's instructions
 
@@ -216,12 +227,17 @@ before this session started.
 and the case whenever step 2 said `INSTALLED` -- invoke it with the dataset path and nothing else:
 
 ```text
+# Claude Code
 /run-ssaft Run SSAF-T on <the dataset path>
+# Codex
+$run-ssaft Run SSAF-T on <the dataset path>
 ```
 
 **If it is not** -- the usual case right after a first install -- read the skill file instead and
 follow it. Step 2 printed its absolute path (`skill` on the `INSTALLED` line, or the `READY` block's
-first entry); it is `<home>/.claude/skills/run-ssaft/SKILL.md`.
+first entry), and `install.json` keeps it as `skill_md`. Take it from there rather than guessing:
+it is `~/.claude/skills/run-ssaft/SKILL.md` only on Claude Code with no `CLAUDE_CONFIG_DIR`. On
+codex it is `~/.agents/skills/` or `$CODEX_HOME/skills/`, and a host application redirects either.
 
 **If the installer ended with a `SEPARATE AGENT AND EXECUTION MACHINE` block**, read the skill
 file as above and then do what that block says as well. It means the host you are is not on the
@@ -232,11 +248,10 @@ start a second session of its own. The block names the two directories and the f
 contents into your own config directory; the skill's own fallback ladder covers the annotation
 either way.
 
-Do not wait for `/run-ssaft` to appear in a session that just installed it. It will not: a host
-freezes its skill registry when the session starts, so a skill written after that is on disk but not
-invocable here. It may even show up in a listing while still being unknown to the tool. This is not a
-failure and not a reason to stop, send the user away, or ask them to restart -- the slash command is
-only a shortcut, and the file is the same instructions.
+Hosts differ in when they refresh installed skills. Codex can detect new skills automatically;
+other clients may need a new session. If the shortcut is unavailable, read `skill_md` directly
+and continue in this session. The file contains the same procedure; a missing shortcut is not a
+reason to stop or reinstall.
 
 Whichever way you got there: the file names other files under `references/`, in that same directory.
 Read each one when it tells you to. Read, do not skim -- it is the whole procedure, and improvising

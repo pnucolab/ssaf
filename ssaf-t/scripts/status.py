@@ -48,6 +48,31 @@ def tail(path, n):
     return [l[-300:] for l in lines[-n:]]
 
 
+def caller_result(path: Path) -> str | None:
+    # Parse complete JSONL records before truncating display text. Cutting a JSON record to
+    # 300 characters first discarded most Claude results and every long Codex message.
+    result = None
+    try:
+        with path.open(errors="replace") as stream:
+            for line in stream:
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if ev.get("type") == "result":
+                    result = str(ev.get("result", ""))
+                elif ev.get("type") == "item.completed":
+                    item = ev.get("item") or {}
+                    if item.get("type") == "agent_message":
+                        result = item.get("text", "")
+                elif ev.get("type") in ("error", "turn.failed"):
+                    error = ev.get("error") or ev.get("message") or ev
+                    result = error.get("message", str(error)) if isinstance(error, dict) else str(error)
+    except OSError:
+        pass
+    return result[-2000:] if result else None
+
+
 def report(run: Path, tail_n: int = 15) -> dict:
     """The status of one run as a dict (what main() prints). Also marks 'annotate' done in state.json
     once every unit has its annotation outputs."""
@@ -103,16 +128,8 @@ def report(run: Path, tail_n: int = 15) -> dict:
                       "confidence": str(out / "celltype_confidence.csv")
                       if (out / "celltype_confidence.csv").exists() else None}
         caller_alive = bool(pid) and alive(pid)
-        last = []
-        for line in tail(cdir / "caller.jsonl", 40):
-            try:
-                ev = json.loads(line)
-            except ValueError:
-                continue
-            if ev.get("type") == "result":
-                last.append(str(ev.get("result", ""))[-800:])
         ann = {"caller_pid": pid, "caller_alive": caller_alive, "pending_questions": qs, "units": per,
-               "caller_result": last[-1] if last else None}
+               "caller_result": caller_result(cdir / "caller.jsonl")}
         complete = units and all(v["annotated_h5ad"] and v["markers"] for v in per.values())
         if complete:
             with open(run / ".state.lock", "w") as lock:
@@ -145,7 +162,7 @@ def report(run: Path, tail_n: int = 15) -> dict:
                         "VM or sandbox whose login lives on the host machine is the usual cause); "
                         "re-running launch_cellman.py will now say so outright. In that case do "
                         "the annotation in your own session: spawn `annotate-lead` in the "
-                        "foreground with the prompt from `launch_cellman.py --dry-run`, and tell "
+                        "foreground with the prompt from `launch_cellman.py --in-session`, and tell "
                         "the user it is running here and that its questions will reach them "
                         "directly. If instead it got some way in, the log says where.")})
     rep["annotation"] = ann

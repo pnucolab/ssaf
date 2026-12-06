@@ -19,6 +19,9 @@ heading, not as a status marker, not in a file you write. This is absolute: ther
 this skill's output where one is acceptable. For status use a word -- `done`, `failed`, `running` --
 and for emphasis use bold.
 
+On Codex, first read [references/codex.md](references/codex.md). It maps the host-specific calls
+below to Codex tools; the stage order, scientific method and user decisions are the same.
+
 ## Your role, and what is not your role
 
 - You are the **orchestrator**. You talk to the user, run stages, watch them, and decide what to do
@@ -41,10 +44,11 @@ and for emphasis use bold.
      the headless prompt tells its reader that nobody is watching and to put questions through the
      relay, which here would file them where no one is looking while the person sits in front of
      you. `--in-session` says the opposite and starts nothing.
-  2. If `annotate-lead` is not an agent type you can spawn -- a frozen registry, or a session that
+  2. If `annotate-lead` is not an agent type you can spawn -- a registry that has not refreshed, or a session that
      is simply not the one the agents were installed into -- **read its instructions and be the
-     lead yourself**: `install.json`'s `agent_md` gives the absolute path to `annotate-lead.md`,
-     and `annotate-expert.md` beside it is what the judges follow. Spawn the three judges if you
+     lead yourself**: `install.json`'s `agent_md` (or `wiring.agent_md` on older installs) maps each agent
+     to its absolute instruction path. Claude uses `.md`; Codex uses `.toml`, whose
+     `developer_instructions` is the agent's procedure and `name` is its spawn name. Spawn the three judges if you
      can; where you cannot spawn anything at all, run it as a single judgment, which is the
      supported `annotate.replicates: 1` shape -- say so, because it is one opinion rather than
      three and the confidence table will reflect that.
@@ -133,7 +137,11 @@ The loop, until `rounds` comes back empty:
    the request, the dataset or a platform default already implies it -- a value nobody was shown is
    a value nobody agreed to.
 2. `make_config.py --questions --inspect RUN/inspect.json --answers RUN/answers.json`.
-3. Ask the **first** round, as one AskUserQuestion call. Never reorder the questions, never merge two
+3. Ask the **first** round, as one AskUserQuestion call. On other hosts use the available
+   question tool, or one message putting the same questions in the same order, each with its
+   options numbered and the recommended one first. The rounds exist to bound how much is asked at
+   once; split a round across consecutive calls only when the host tool's limits require it.
+   Never reorder the questions, never merge two
    rounds into one call, never run a stage between rounds. Ask every question in the round, even one
    whose option 1 is already the value in `answers.json`.
 4. Write each answer into `RUN/answers.json` at its `key`, which is a dotted path
@@ -251,8 +259,8 @@ the order `stages` gives, and for each:
    result in front of them, which is the whole reason the questions are here and not at the start:
    `downsample`'s anchor count is a far better decision next to the staining image, and
    `cluster.resolution` is a guess until `plots/anchors.png` exists.
-3. `$PY $SCRIPTS/run_stage.py --config RUN/run.json --stages <stage>`, with Bash
-   `run_in_background`.
+3. `$PY $SCRIPTS/run_stage.py --config RUN/run.json --stages <stage>`, with the host's long-running command mechanism
+   (Claude: Bash `run_in_background`; Codex: exec session, then resume/wait that session).
 4. Report it as below, then move to the next stage.
 
 `--next` runs every pending stage up to `annotate` without stopping. Use it only when the remaining
@@ -262,7 +270,7 @@ user was supposed to be asked something.
 
 While it runs:
 
-- Do not poll in short loops. Wait for the completion notification. For progress, read `status.py`
+- Do not poll in short loops. Use the host's completion notification, or resume/wait the same command session until it exits. For progress, read `status.py`
   (it carries the running stage's log tail) at most every few minutes, or when the user asks.
 - After each finished stage, one line to the user: the stage, how long it took, and the summary it
   returned (anchors, clusters, ...).
@@ -301,9 +309,10 @@ While it runs:
      fallback above. Either way the user hears one line about what happened, not a question.
 2. Wait with **one** background command that exits when something needs you:
    `until python3 $SCRIPTS/status.py --run RUN | grep -qE '"next": "(answer questions|fix|run_stage|finished)'; do sleep 60; done`
-   Never start a second watcher while one is running.
+   Never start a second watcher while one is running. Match `next` by prefix: values such as `fix annotate (all)`
+   and `run_stage --next (from map)` include details after the action.
 3. `next: answer questions`: take `annotation.pending_questions` and put them to the user with
-   AskUserQuestion -- all of them in one call, the caller's own options as the options, its wording
+   the host's question tool (or a message) -- all of them in one round, the caller's own options as the options, its wording
    unchanged -- then `relay.py answer --dir RUN/cellman --id <id> --text "<the user's answer>"` for
    each. Start the watcher again.
 4. When `annotate` is done for every unit, show the label counts and continue:
@@ -347,16 +356,25 @@ One refinement at a time:
    written; translating it is how a question turns into a different question.
 2. Spawn `annotate-lead` with that prompt, **in the foreground**, and wait.
    - **If `annotate-lead` is not among the agent types you can spawn**, you are in the session that
-     installed it: a host freezes its agent registry at startup, exactly as it does its skills, so
-     the agent is on disk but not yet loadable here. Do not give up on the refinement and do not
+     installed it: the host may not have refreshed its agent registry, so
+     the agent can be on disk but not yet loadable here. Do not give up on the refinement and do not
      judge the cell types yourself. Run it as a fresh headless session instead, which loads the
-     agent at ITS startup -- `CLI` is `install.json`'s `"claude_cli"`, or `claude`:
+     agent at ITS startup. `CLI` and `HOST` are `install.json`'s `"cli"` and `"host"` (an
+     install made before those existed has only `"claude_cli"`, which means the host is claude).
+     **Use the line for the host you are**, not this one:
 
      ```bash
+     # HOST = claude
      "$CLI" -p "Spawn the annotate-lead agent with exactly this prompt and report what it
      concluded:\n\n<the prompt from step 1>" --permission-mode acceptEdits \
        --allowedTools Bash,Read,Write,Edit,Glob,Grep,Agent,SendMessage,Skill,mcp__cellman-kg \
        --add-dir RUN_DIR
+
+     # HOST = codex
+     "$CLI" exec -C RUN_DIR -s workspace-write --skip-git-repo-check \
+       -c sandbox_workspace_write.network_access=true -c 'approval_policy="never"' \
+       "Spawn the annotate_lead agent with exactly this prompt and report what it
+     concluded:\n\n<the prompt from step 1>"
      ```
 
      Then continue at step 3 as written. Step 3 is what decides whether anything changed, and it

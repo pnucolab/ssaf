@@ -33,6 +33,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -40,6 +41,8 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "scripts"))
+from host_runtime import codex_paths, in_codex
 
 SSAFT_GIT = "https://github.com/pnucolab/SSAF-T.git"
 SKILL = "run-ssaft"
@@ -622,24 +625,20 @@ def _link(target: Path, link: Path, copy: bool) -> None:
         shutil.copy2(target, link)
 
 
-def wire(host: str, base: Path, src: Path, venv: Path, copy: bool, log: Path) -> dict:
+def wire(host: str, base: Path, src: Path, venv: Path, copy: bool, log: Path,
+         project: Path | None = None) -> dict:
     cm = src / "CeLLMan"
     out: dict = {"host": host, "base": str(base), "skills": [], "agents": [], "mcp": "not registered"}
 
     if host == "claude":
-        sk, ag, suffix = base / "skills", base / "agents", ".md"
-    elif os.environ.get("CODEX_HOME"):
-        # CODEX_HOME is the config directory itself, so skills and agents sit directly inside it.
-        # Verified against Qoka, which registers CODEX_HOME/skills; agents is its sibling.
-        sk, ag, suffix = base / "skills", base / "agents", ".toml"
-    else:                                   # codex keeps skills and agents in two different trees
-        sk, ag, suffix = base / ".agents" / "skills", base / ".codex" / "agents", ".toml"
+        sk, ag, suffix, toml = base / "skills", base / "agents", ".md", None
+    else:
+        sk, ag, toml = codex_paths(project)
+        suffix = ".toml"
 
     _link(HERE / "skills" / SKILL, sk / SKILL, copy)
     out["skills"].append(SKILL)
-    # The absolute path to the instructions themselves. A session that just installed the skill
-    # CANNOT invoke it -- a host freezes its skill registry at startup, so /run-ssaft is unknown
-    # there however recently the file appeared -- but it can always READ this file and follow it.
+    # A host that has not refreshed its skill list can read this file directly.
     out["skill_md"] = str((sk / SKILL / "SKILL.md").resolve())
     for name in CELLMAN_SKILLS:
         _link(cm / "skills" / name, sk / name, copy)
@@ -654,21 +653,13 @@ def wire(host: str, base: Path, src: Path, venv: Path, copy: bool, log: Path) ->
         out.setdefault("agent_md", {})[name] = str((ag / (name + suffix)).resolve())
 
     if host == "codex":
-        # The annotation reaches the KG over the network, and a codex workspace-write sandbox denies
-        # that unless the project config opts in.
-        cfg = base / ".codex" / "config.toml"
-        text = cfg.read_text() if cfg.exists() else ""
-        if "[sandbox_workspace_write]" not in text:
-            cfg.parent.mkdir(parents=True, exist_ok=True)
-            with open(cfg, "a") as fh:
-                fh.write("\n[sandbox_workspace_write]\nnetwork_access = true\n")
-            out["sandbox"] = f"network_access enabled in {cfg}"
+        out["sandbox"] = "KG network access is enabled only for the annotation child session"
 
     # Recorded, not re-derived: which of the three branches above was taken depends on the host
     # and on CODEX_HOME, and a later caller -- --check, the split-machine note -- has no business
     # working that out a second time.
     out["skills_dir"], out["agents_dir"] = str(sk), str(ag)
-    out["mcp"] = register_mcp(host, cm, venv, log)
+    out["mcp"] = register_mcp(host, cm, venv, log, config=toml)
     say(f"[4/5] wiring: {len(out['skills'])} skills + {len(out['agents'])} agents into {sk.parent}, "
         f"cellman-kg MCP {out['mcp']}")
     return out
@@ -706,8 +697,8 @@ def detect_host() -> tuple[str, str]:
     Guessing from PATH alone wired a Claude Code machine's skills into ~/.agents and ~/.codex."""
     if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_ENTRYPOINT"):
         return "claude", "this session is Claude Code (CLAUDECODE)"
-    if os.environ.get("CODEX_SANDBOX") or os.environ.get("CODEX_SANDBOX_NETWORK_DISABLED"):
-        return "codex", "this session is codex (CODEX_SANDBOX)"
+    if in_codex():
+        return "codex", "this session is Codex"
     if claude_cli():
         return "claude", "the claude binary is installed"
     if shutil.which("codex"):
@@ -734,8 +725,8 @@ def host_here(host: str) -> str | None:
             return "this session is Claude Code (CLAUDECODE)"
         exe = claude_cli()
         return f"the claude executable is on this machine: {exe}" if exe else None
-    if os.environ.get("CODEX_SANDBOX") or os.environ.get("CODEX_SANDBOX_NETWORK_DISABLED"):
-        return "this session is codex (CODEX_SANDBOX)"
+    if in_codex():
+        return "this session is Codex"
     exe = shutil.which("codex")
     return f"the codex executable is on this machine: {exe}" if exe else None
 
@@ -798,7 +789,8 @@ SEPARATE AGENT AND EXECUTION MACHINE
 """
 
 
-def register_mcp(host: str, cm: Path, venv: Path, log: Path) -> str:
+def register_mcp(host: str, cm: Path, venv: Path, log: Path,
+                 config: Path | None = None) -> str:
     """The read-only KG lookup as native tools. Skipping it breaks nothing -- the skill falls back to
     `helper.py resolve-module` -- so a failure here is reported, not fatal."""
     server = cm / "mcp" / "cellman_kg_mcp.py"
@@ -819,15 +811,50 @@ def register_mcp(host: str, cm: Path, venv: Path, log: Path) -> str:
                 return "registered" + (" (user scope)" if extra else "")
         return "failed (register it by hand; see CeLLMan/README.md)"
 
-    cfg = Path.home() / ".codex" / "config.toml"
+    cfg = config if config is not None else codex_paths()[2]
     cfg.parent.mkdir(parents=True, exist_ok=True)
     text = cfg.read_text() if cfg.exists() else ""
-    if "[mcp_servers.cellman-kg]" in text:
+    body = ('command = "python3"\n'
+            f'args = [{json.dumps(str(server))}]\n'
+            f'env = {{ CELLMAN_PYTHON = {json.dumps(str(py))} }}\n')
+    section = re.search(r'''(?m)^\[mcp_servers\.(?:cellman-kg|"cellman-kg"|'cellman-kg')\][ \t]*\n''', text)
+    if section:
+        end = re.search(r"(?m)^\[", text[section.end():])
+        stop = section.end() + end.start() if end else len(text)
+        old = text[section.end():stop]
+        # Update only the three-line registration this installer owns. A custom MCP server
+        # definition (URL, extra environment, etc.) belongs to the user and is retained.
+        owned = re.search(r'(?m)^command = "python3"\nargs = \["[^\n]*cellman_kg_mcp\.py"\]\n'
+                          r'env = \{ CELLMAN_PYTHON = "[^\n]*" \}\n', old)
+        if owned:
+            new = text[:section.end()] + old[:owned.start()] + body + old[owned.end():] + text[stop:]
+            if new != text:
+                cfg.write_text(new)
+                return f"updated in {cfg}"
         return "already registered"
     with open(cfg, "a") as fh:
-        fh.write(f'\n[mcp_servers.cellman-kg]\ncommand = "python3"\n'
-                 f'args = ["{server}"]\nenv = {{ CELLMAN_PYTHON = "{py}" }}\n')
+        fh.write('\n[mcp_servers.cellman-kg]\n' + body)
     return f"registered in {cfg}"
+
+
+def check_wiring(host: str, base: Path, project: Path | None = None) -> dict:
+    """Check the complete annotation bundle, including broken symlinks, before preprocessing."""
+    if host == "claude":
+        sk, ag, suffix = base / "skills", base / "agents", ".md"
+    else:
+        sk, ag, _ = codex_paths(project)
+        suffix = ".toml"
+    skills = {n: sk / n / "SKILL.md" for n in (SKILL, *CELLMAN_SKILLS)}
+    agents = {n: ag / (n + suffix) for n in CELLMAN_AGENTS}
+    missing = [str(p) for p in [*skills.values(), *agents.values()]
+               if not p.is_file() or not p.stat().st_size]
+    if missing:
+        raise Fail("the host's skill/agent bundle is incomplete: " + ", ".join(missing),
+                   "run bootstrap.py --rewire with the same --prefix, --host and scope; "
+                   "this repairs host registration without rebuilding the environment")
+    return {"skill_md": str(skills[SKILL].resolve()),
+            "agent_md": {n: str(p.resolve()) for n, p in agents.items()},
+            "skills_dir": str(sk), "agents_dir": str(ag)}
 
 
 # ------------------------------------------------------------------------------------------ 5 verify
@@ -944,9 +971,8 @@ Next, in THIS session -- read the skill's instructions and follow them:
     # false in both directions -- the shortcut never arrives, and the annotation has a second
     # problem waiting for it -- so that paragraph is replaced there rather than qualified.
     if here:
-        print(f"""Do not wait for {pre}{SKILL} to appear in this session. It will not: a host
-freezes its skill list at startup, and the skill was installed after this session began. The file
-above is the same instructions; {pre}{SKILL} is only the shortcut, and it works in the NEXT session:
+        print(f"""If {pre}{SKILL} is not yet available, read the file above and continue now.
+Hosts differ in when their skill lists refresh; the shortcut is optional:
 
   {pre}{SKILL} Run SSAF-T on {ds}
 """, flush=True)
@@ -972,12 +998,16 @@ def main():
     ap.add_argument("--ssaft-source", default=SSAFT_GIT, help="a local SSAF-T checkout or a git URL")
     ap.add_argument("--copy", action="store_true", help="copy the skills instead of symlinking them")
     ap.add_argument("--check", action="store_true", help="verify an existing install, change nothing")
+    ap.add_argument("--rewire", action="store_true",
+                    help="register an existing environment with this host, without rebuilding it")
     ap.add_argument("--repair", action="store_true",
                     help="put any package that drifted from the verified lock back to the lock's "
                          "version, and change nothing else. This is what to run when a stage dies "
                          "inside scanpy, scipy, sklearn or numpy")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
+    if sum((a.check, a.repair, a.rewire)) > 1:
+        ap.error("choose only one of --check, --repair and --rewire")
     if a.json:
         global _progress_to
         _progress_to = sys.stderr
@@ -1018,6 +1048,7 @@ def main():
             base = Path.home() if a.scope == "user" else a.workdir
 
     prefix = a.prefix.expanduser().resolve()
+    project = a.workdir.expanduser().resolve() if a.scope == "project" else None
     prefix.mkdir(parents=True, exist_ok=True)
     log = prefix / "bootstrap.log"
     gpu = have_gpu() if a.gpu is None else a.gpu
@@ -1025,6 +1056,27 @@ def main():
 
     record = prefix / "install.json"
     try:
+        if a.rewire:
+            if not record.is_file() or not (venv / "bin" / "python").is_file():
+                raise Fail("--rewire needs an existing installation record and environment",
+                           "run bootstrap.py without --rewire for a first installation")
+            info = json.loads(record.read_text())
+            src = Path(info["source"])
+            gpu = bool(info.get("gpu", gpu))
+            rep = verify(venv, src, gpu)
+            if rep.get("version_drift"):
+                raise Fail("packages differ from the verified lock", "run bootstrap.py --repair first")
+            wiring = wire(host, base, src, venv, a.copy, log, project)
+            live_wiring = check_wiring(host, base, project)
+            info.update(host=host, wiring=wiring, **live_wiring,
+                        cli=(claude_cli() if host == "claude" else shutil.which("codex")) or "",
+                        scripts=str(HERE / "scripts"), bootstrap=str(Path(__file__).resolve()),
+                        guide=str(HERE / "GUIDE.md"))
+            record.write_text(json.dumps(info, indent=1))
+            if a.json:
+                print(json.dumps({"ok": True, "rewired": True, **live_wiring}, indent=1))
+            ready(a.dataset, venv, src, wiring, host, prefix, here)
+            return
         if a.repair:
             if not (venv / "bin" / "python").exists():
                 raise Fail(f"no environment at {venv}", "run this script without --repair")
@@ -1067,16 +1119,7 @@ def main():
             # its config directory -- on a machine that has just been repaired it would report a
             # problem that is no longer there. What matters is whether the skill is in the
             # directory this host reads, right now.
-            sk = (base / "skills") if host == "claude" else (
-                base / "skills" if os.environ.get("CODEX_HOME") else base / ".agents" / "skills")
-            if not (sk / SKILL).exists():
-                wired = (json.loads(record.read_text()).get("wiring") or {}).get("base") \
-                    if record.exists() else None
-                raise Fail(f"this host reads {base}, and {SKILL} is not wired into it"
-                           + (f" (install.json last wired {wired})" if wired else ""),
-                           "re-run this script (without --check) to wire the skills where they "
-                           "are read. Nothing installed is rebuilt and no run output is touched. "
-                           "Do not symlink them by hand.")
+            live_wiring = check_wiring(host, base, project)
             if rep.get("version_drift"):
                 raise Fail(f"{len(rep['version_drift'])} package(s) differ from the verified lock "
                            f"(listed above); clustering and mapping are only tested at those versions",
@@ -1086,7 +1129,8 @@ def main():
                 out = {"ok": True, "source": str(src), "report": rep,
                        "source_commit": live,
                        "source_commit_at_install": info.get("source_commit", ""),
-                       "skill_md": info.get("skill_md", ""),
+                       **live_wiring,
+                       "host": host,
                        "host_on_this_machine": bool(here)}
                 # The skill calls --check with --json, so this is the form most callers will ever
                 # see it in. Printing the note only for human eyes put it exactly where nobody
@@ -1098,7 +1142,7 @@ def main():
                 # The same handle the full run prints. A caller that skipped the install still has
                 # to be able to reach the instructions, whichever way its session can load them.
                 print(f"\nINSTALLED  nothing to do; this install is healthy\n"
-                      f"  skill     : {info.get('skill_md', '(unknown -- re-run without --check)')}\n"
+                      f"  skill     : {live_wiring['skill_md']}\n"
                       f"  SSAF-T    : {src} @ {live or '(not a git checkout)'}\n",
                       flush=True)
                 # The one thing a healthy install cannot tell you itself. A repeat run never sees
@@ -1110,7 +1154,8 @@ def main():
         env_info = preflight(gpu, a.dataset, prefix, log)
         src = get_source(prefix, a.ssaft_source, log)
         venv = build_env(prefix, src, gpu, env_info["avx512"], log)
-        wiring = wire(host, base, src, venv, a.copy, log)
+        wiring = wire(host, base, src, venv, a.copy, log, project)
+        live_wiring = check_wiring(host, base, project)
         rep = verify(venv, src, gpu)
         # The absolute paths back into this checkout. The skill resolves $SCRIPTS from here rather
         # than relative to itself, because an installation made with --copy has no '../../scripts'
@@ -1125,9 +1170,13 @@ def main():
                   "source_commit": head,
                   "python": str(venv / "bin" / "python"), "scripts": str(HERE / "scripts"),
                   "bootstrap": str(Path(__file__).resolve()), "guide": str(HERE / "GUIDE.md"),
-                  "skill_md": wiring.get("skill_md", ""),
+                  **live_wiring,
                   # The host binary, so a later session can start a headless one without depending
                   # on PATH -- the VS Code extension never puts `claude` there.
+                  "host": host,
+                  # Both keys: `cli` is the one to use and works for either host, `claude_cli` is
+                  # kept because an install made before this existed is still read by this name.
+                  "cli": (claude_cli() if host == "claude" else shutil.which("codex")) or "",
                   "claude_cli": claude_cli() or "",
                   # False means the skills and agents were wired onto a machine the agent cannot
                   # read. --check re-measures rather than trusting this -- the agent could be
