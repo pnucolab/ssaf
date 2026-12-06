@@ -138,8 +138,11 @@ The loop, until `rounds` comes back empty:
    a value nobody agreed to.
 2. `make_config.py --questions --inspect RUN/inspect.json --answers RUN/answers.json`.
 3. Ask the **first** round, as one AskUserQuestion call. On other hosts use the available
-   question tool, or one message putting the same questions in the same order, each with its
-   options numbered and the recommended one first. The rounds exist to bound how much is asked at
+   question tool -- on Codex that is `request_user_input`, which the installer turns on for
+   Default mode. Only where there is genuinely no such tool, write the round out as one message:
+   same questions, same order, **the options numbered too** and the recommended one first, ending
+   with how to reply (`1 1 1 1`, or `default`). Numbering only the questions leaves the user
+   nothing to answer with. The rounds exist to bound how much is asked at
    once; split a round across consecutive calls only when the host tool's limits require it.
    Never reorder the questions, never merge two
    rounds into one call, never run a stage between rounds. Ask every question in the round, even one

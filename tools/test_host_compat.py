@@ -204,6 +204,24 @@ class HostCompatibility(unittest.TestCase):
         p.write_text(json.dumps({"type": "turn.failed", "error": {"message": "model unavailable"}}))
         self.assertEqual(status.caller_result(p), "model unavailable")
 
+    def test_choice_prompt_enabled_once_and_user_opt_out_respected(self):
+        cfg = self.root / "config.toml"
+        self.assertTrue(bootstrap.enable_choice_prompt(cfg).startswith("enabled"))
+        self.assertTrue(tomllib.loads(cfg.read_text())["features"]
+                        [bootstrap.CHOICE_FEATURE])
+        # Idempotent: a second install must not append a duplicate key, which is a TOML error.
+        self.assertEqual(bootstrap.enable_choice_prompt(cfg), "already set")
+        tomllib.loads(cfg.read_text())
+
+        # A user who turned it off keeps it off, and unrelated settings survive.
+        cfg.write_text('model = "gpt-5"\n\n[features]\n'
+                       + bootstrap.CHOICE_FEATURE + ' = false\nother = true\n')
+        self.assertEqual(bootstrap.enable_choice_prompt(cfg), "already set")
+        parsed = tomllib.loads(cfg.read_text())
+        self.assertFalse(parsed["features"][bootstrap.CHOICE_FEATURE])
+        self.assertTrue(parsed["features"]["other"])
+        self.assertEqual(parsed["model"], "gpt-5")
+
 
 if __name__ == "__main__":
     unittest.main()

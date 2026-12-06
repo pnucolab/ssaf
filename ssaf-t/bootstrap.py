@@ -654,6 +654,7 @@ def wire(host: str, base: Path, src: Path, venv: Path, copy: bool, log: Path,
 
     if host == "codex":
         out["sandbox"] = "KG network access is enabled only for the annotation child session"
+        out["choice_prompt"] = enable_choice_prompt(toml)
 
     # Recorded, not re-derived: which of the three branches above was taken depends on the host
     # and on CODEX_HOME, and a later caller -- --check, the split-machine note -- has no business
@@ -835,6 +836,38 @@ def register_mcp(host: str, cm: Path, venv: Path, log: Path,
     with open(cfg, "a") as fh:
         fh.write('\n[mcp_servers.cellman-kg]\n' + body)
     return f"registered in {cfg}"
+
+
+CHOICE_FEATURE = "default_mode_request_user_input"
+
+
+def enable_choice_prompt(cfg: Path) -> str:
+    """Let the run's questions be answered by picking, not by typing them back.
+
+    Codex HAS a selectable question tool, `request_user_input`. In Plan mode it is always
+    available; in the Default mode people actually run, it is gated behind an experimental
+    feature that ships OFF (codex-rs/features/src/lib.rs: Stage::UnderDevelopment,
+    default_enabled false; codex-rs/tools/src/tool_config.rs decides availability from it).
+    Without it the skill falls back to writing the round out as text, and a run that asks
+    around twenty questions becomes twenty answers typed by hand.
+
+    This is the only lever there is. The flag is read from the config file at startup, and the
+    session that needs it is the INTERACTIVE one the user starts themselves -- there is no
+    `-c` to pass, the way launch_cellman.py passes one to its own child. So it is set here,
+    once, and only when it is absent: a `false` the user put there is their decision and is
+    left alone."""
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    text = cfg.read_text() if cfg.exists() else ""
+    if re.search(r"(?m)^[ \t]*" + CHOICE_FEATURE + r"[ \t]*=", text):
+        return "already set"
+    section = re.search(r"(?m)^\[features\][ \t]*\n", text)
+    if section:
+        new = text[:section.end()] + CHOICE_FEATURE + " = true\n" + text[section.end():]
+    else:
+        new = text + ("" if text.endswith("\n") or not text else "\n") \
+            + "\n[features]\n" + CHOICE_FEATURE + " = true\n"
+    cfg.write_text(new)
+    return f"enabled in {cfg}"
 
 
 def check_wiring(host: str, base: Path, project: Path | None = None) -> dict:

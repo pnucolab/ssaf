@@ -8,10 +8,28 @@ Use the same pipeline and question catalogue as on Claude Code. Only the host ca
 - Invoke `$run-ssaft`, `$annotate-mode` or `$annotate-reference-mode`, not Claude slash commands.
   If a skill is not yet discoverable, read its SKILL.md directly. Do not reinstall for a missing
   shortcut. Missing installed files are repaired with `bootstrap.py --rewire` and checked again.
-- Ask every required question with the available user-input tool. Respect its question/option
-  limits by splitting a round into consecutive calls without skipping or reordering questions.
-  If no question tool is available in the current mode, present the round as numbered questions
-  and wait for the user's answer. Never enter Plan mode solely to access a question tool.
+- Ask every required question with `request_user_input`, which renders the options as a list the
+  user picks from by pressing a digit. Respect its question/option limits by splitting a round
+  into consecutive calls without skipping or reordering questions. `bootstrap.py --host codex`
+  turns the tool on for Default mode (`[features] default_mode_request_user_input = true`); it is
+  always on in Plan mode. Never enter Plan mode solely to reach it.
+- **If the tool is genuinely absent**, write the round out -- but write it so it can be ANSWERED.
+  Number the OPTIONS, not only the questions, and say how to reply. Asking the user to "answer by
+  number" above a list of bullets gives them no number to send:
+
+  ```text
+  1. Map in 3D or 2D?
+       1) 3D  (recommended)
+       2) 2D
+  2. Species and organ?
+       1) mouse/kidney  (recommended)
+       2) other -- reply `2.2 <species>/<organ>`
+  Reply with one choice per question, in order -- `1 1 1 1` -- or `default` to take every
+  recommendation. For an "other", give the value after the number as shown.
+  ```
+
+  Keep the question text, the option text and the order exactly as the resolver gave them; the
+  numbering is the only thing added.
 - For a long stage, retain the command's session ID and resume/wait that same session. Codex
   exec has no `run_in_background` flag. Keep the turn active while work is running; a final
   message does not arrange a future notification. Check status at a reasonable interval and
