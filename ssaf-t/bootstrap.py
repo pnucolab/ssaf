@@ -870,6 +870,23 @@ def enable_choice_prompt(cfg: Path) -> str:
     return f"enabled in {cfg}"
 
 
+def choice_prompt_state(host: str, project: Path | None = None) -> str | None:
+    """Read-only counterpart of enable_choice_prompt, for --check.
+
+    It exists because the UPDATE path is `git pull` + `--check`, which installs nothing: a machine
+    set up before the flag existed never passes through wire() again, so it keeps answering every
+    round by typing. --check must therefore be able to SAY so. It does not write -- --check
+    changes nothing -- and the caller runs --rewire on "not set"."""
+    if host != "codex":
+        return None
+    cfg = codex_paths(project)[2]
+    text = cfg.read_text() if cfg.exists() else ""
+    m = re.search(r"(?m)^[ \t]*" + CHOICE_FEATURE + r"[ \t]*=[ \t]*(\w+)", text)
+    if not m:
+        return "not set"
+    return "enabled" if m.group(1) == "true" else "disabled by the user"
+
+
 def check_wiring(host: str, base: Path, project: Path | None = None) -> dict:
     """Check the complete annotation bundle, including broken symlinks, before preprocessing."""
     if host == "claude":
@@ -1165,6 +1182,9 @@ def main():
                        **live_wiring,
                        "host": host,
                        "host_on_this_machine": bool(here)}
+                choice = choice_prompt_state(host, project)
+                if choice:
+                    out["choice_prompt"] = choice
                 # The skill calls --check with --json, so this is the form most callers will ever
                 # see it in. Printing the note only for human eyes put it exactly where nobody
                 # reads it.
@@ -1174,9 +1194,12 @@ def main():
             else:
                 # The same handle the full run prints. A caller that skipped the install still has
                 # to be able to reach the instructions, whichever way its session can load them.
+                choice = choice_prompt_state(host, project)
                 print(f"\nINSTALLED  nothing to do; this install is healthy\n"
                       f"  skill     : {live_wiring['skill_md']}\n"
-                      f"  SSAF-T    : {src} @ {live or '(not a git checkout)'}\n",
+                      f"  SSAF-T    : {src} @ {live or '(not a git checkout)'}\n"
+                      + (f"  questions : {choice} -- run --rewire to let them be clicked\n"
+                         if choice == "not set" else ""),
                       flush=True)
                 # The one thing a healthy install cannot tell you itself. A repeat run never sees
                 # the READY block -- that is the whole point of --check -- so this is the only

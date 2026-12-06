@@ -10,9 +10,20 @@ Use the same pipeline and question catalogue as on Claude Code. Only the host ca
   shortcut. Missing installed files are repaired with `bootstrap.py --rewire` and checked again.
 - Ask every required question with `request_user_input`, which renders the options as a list the
   user picks from by pressing a digit. Respect its question/option limits by splitting a round
-  into consecutive calls without skipping or reordering questions. `bootstrap.py --host codex`
-  turns the tool on for Default mode (`[features] default_mode_request_user_input = true`); it is
-  always on in Plan mode. Never enter Plan mode solely to reach it.
+  into consecutive calls without skipping or reordering questions. It is always available in Plan
+  mode; in Default mode it is gated behind `[features] default_mode_request_user_input = true`,
+  which `bootstrap.py --host codex` writes. Never enter Plan mode solely to reach it.
+- **`--check` reports `choice_prompt`. On `not set`, run `--rewire --host codex` with the same
+  `--prefix`, then carry on** -- it writes the flag, costs seconds and reinstalls nothing. Do this
+  before asking the first round, not after. An install made before the flag existed never passes
+  through the installer's wiring again, because the update path is `git pull` plus `--check`, so
+  this is the only thing that turns the tool on for a machine that is otherwise healthy. The flag
+  is read at startup, so say in one line that the clickable list arrives next session. On
+  `disabled by the user`, leave it alone and use the written fallback below.
+- The user can also turn it on for one session without any of this:
+  `codex -c features.default_mode_request_user_input=true`. That is the quickest way to tell a
+  missing flag apart from a Codex build too old to know the key -- an unknown key is only logged
+  as a warning and otherwise ignored.
 - **If the tool is genuinely absent**, write the round out -- but write it so it can be ANSWERED.
   Number the OPTIONS, not only the questions, and say how to reply. Asking the user to "answer by
   number" above a list of bullets gives them no number to send:
